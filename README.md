@@ -1,0 +1,140 @@
+# EEG 质控平台
+
+基于 FastAPI 的 EEG 文件质控服务。用户在浏览器上传 EDF/BDF/FIF/SET 文件，服务创建任务、调用质控库计算通道指标，生成 CSV 和 HTML 报告，并支持按任务编号查询状态和打开报告。
+
+## 功能
+
+- 文件上传与校验：后缀白名单、空文件、50 MB 上限，返回 400/413/422。
+- 任务记录：SQLite 保存状态、原始文件名、存储路径、错误信息和报告路径。
+- 状态流转：`queued -> running -> succeeded / failed`。
+- 质控处理：MNE 读取文件，平均参考、0.5–30 Hz 带通滤波，计算通道峰峰值和标准差，标记异常通道和平坦通道。
+- 报告：每个任务生成通道 CSV 和 HTML 汇总，`/tasks/{id}/report` 返回 HTML。
+- 网页入口：`/` 上传文件、轮询状态、打开报告。
+- 测试：13 个 pytest 用例，覆盖上传校验、任务查询、报告接口和报告 HTML 转义。
+
+## 快速开始
+
+要求 Python 3.10 及以上。MNE 依赖较多，首次安装需要几分钟。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn app:app --reload
+```
+
+打开 http://127.0.0.1:8000/。
+
+开发和测试需要额外安装 pytest 和 httpx：
+
+```powershell
+pip install -r requirements-dev.txt
+```
+
+如果本机已有包含 MNE、FastAPI 的环境，可以直接指定解释器：
+
+```powershell
+E:\pyproject\eegqc\.venv\Scripts\python.exe -m uvicorn app:app --reload
+```
+
+## 目录
+
+```text
+app.py                    FastAPI 应用：上传、任务、报告、首页
+eegqc/                    质控库：读取、预处理、指标、报告模板
+templates/index.html      网页入口
+test/                     pytest 测试
+data/raw/                 本地公共数据，不提交
+uploads/                  上传文件，不提交
+reports/                  生成的报告，不提交
+tasks.db                  SQLite 任务库，不提交
+docs/                     数据来源和设计记录
+Dockerfile                容器构建文件
+requirements.txt          运行依赖
+requirements-dev.txt      测试依赖
+.github/workflows/ci.yml  GitHub Actions 测试流程
+```
+
+`eegqc/` 是从同作者的独立项目 eegqc 复制的核心模块，便于本仓库单独运行。原项目仍保留在本地，后续可改为 pip 依赖或独立仓库。
+
+## API
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/` | 网页入口 |
+| GET | `/health` | 健康检查 |
+| POST | `/tasks` | 上传文件并创建任务，返回 201 |
+| GET | `/tasks/{task_id}` | 查询任务状态 |
+| GET | `/tasks/{task_id}/report` | 返回 HTML 报告 |
+
+任务状态：
+
+```text
+queued -> running -> succeeded
+                  -> failed
+```
+
+`GET /tasks/{id}` 的返回示例：
+
+```json
+{
+  "task_id": 1,
+  "status": "succeeded",
+  "filename": "S001R01.edf",
+  "error": null,
+  "result_path": "reports/1/report.html"
+}
+```
+
+## 测试
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+测试使用 `tmp_path` 隔离数据库和文件，用 `monkeypatch` 替换真实处理函数，不依赖外部数据。
+
+## Docker
+
+```powershell
+docker build -t eeg-platform .
+docker run --rm -p 8000:8000 eeg-platform
+```
+
+容器内使用 SQLite 和本地目录，重建容器会丢失任务记录和报告。需要保留时，把 `tasks.db`、`uploads/`、`reports/` 挂载到宿主机。
+
+## CI
+
+`.github/workflows/ci.yml` 在每次 push 和 pull request 时执行：
+
+1. 安装 `libgomp1`。
+2. 安装 `requirements-dev.txt`。
+3. 运行 `python -m pytest -q`。
+
+## 数据来源
+
+开发测试使用 PhysioNet 的 EEG Motor Movement/Imagery Dataset（EEGMMIDB）1.0.0：
+
+- DOI：https://doi.org/10.13026/C28G6P
+- 许可：Open Data Commons Attribution License v1.0（ODC-By 1.0）
+- 本地只下载了 `S001R01`、`S001R02`、`S002R01` 三个记录，原始数据不提交到 Git。
+
+详细信息和文件校验见 [docs/data.md](docs/data.md)。
+
+## 设计说明
+
+- 文件内容存 `uploads/`，任务元数据存 SQLite；数据库不存 EDF 二进制。
+- 上传文件用随机名保存，避免重名覆盖和路径穿越；原始文件名只用于展示。
+- 报告用 Jinja2 `autoescape=True` 渲染，防止文件名中的 HTML 注入。
+- 当前用 FastAPI `BackgroundTasks` 在进程内处理，适合单机 MVP。进程重启时正在处理的任务会停留在 `running`，生产环境应换成 Celery、RQ 或独立 worker，并增加任务恢复。
+- SQLite 适合单机；多用户、多实例部署时换 PostgreSQL。
+- QC 默认阈值 150 µV / 0.5 µV 是示例值，实际研究需要按数据调整。
+
+## 已知限制
+
+- 没有用户认证和权限控制。
+- 没有批量上传和多文件任务。
+- 没有任务取消、重试、超时和崩溃恢复。
+- 报告只包含单文件汇总，没有通道波形和可视化。
+- Docker 镜像未在本机验证，需要安装 Docker 后构建确认。

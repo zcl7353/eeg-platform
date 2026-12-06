@@ -1,0 +1,12 @@
+.git
+.venv
+__pycache__
+.pytest_cache
+.vscode
+data/raw
+uploads
+reports
+tasks.db
+test
+docs
+README.md

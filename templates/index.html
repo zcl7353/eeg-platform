@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EEG 质控平台</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: -apple-system, "Microsoft YaHei", sans-serif;
+      background: #f6f7f9;
+      color: #1f2328;
+    }
+    main {
+      max-width: 720px;
+      margin: 48px auto;
+      padding: 0 20px;
+    }
+    h1 { font-size: 24px; margin-bottom: 8px; }
+    .intro { color: #57606a; margin-bottom: 24px; }
+    .card {
+      background: #fff;
+      border: 1px solid #d0d7de;
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 16px;
+    }
+    label { display: block; font-weight: 600; margin-bottom: 8px; }
+    input[type="file"] { display: block; margin-bottom: 16px; }
+    button {
+      background: #0969da;
+      color: #fff;
+      border: 0;
+      border-radius: 6px;
+      padding: 10px 16px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:disabled { background: #8c959f; cursor: not-allowed; }
+    .row { margin: 8px 0; }
+    .label { color: #57606a; margin-right: 8px; }
+    .status { font-weight: 600; }
+    .error { color: #b00020; white-space: pre-wrap; }
+    a { color: #0969da; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>EEG 质控平台</h1>
+    <p class="intro">上传一个 EEG 文件，平台排队处理并生成质控报告。</p>
+
+    <section class="card">
+      <form id="upload-form">
+        <label for="file">选择文件</label>
+        <input id="file" type="file" accept=".edf,.bdf,.fif,.set" required>
+        <button id="submit-button" type="submit">上传并质控</button>
+      </form>
+    </section>
+
+    <section id="status-card" class="card" hidden>
+      <div class="row"><span class="label">任务编号</span><span id="task-id">-</span></div>
+      <div class="row"><span class="label">状态</span><span id="task-status" class="status">-</span></div>
+      <div class="row"><span class="label">错误</span><span id="task-error" class="error"></span></div>
+      <div class="row"><a id="report-link" href="#" target="_blank" hidden>查看质控报告</a></div>
+    </section>
+  </main>
+
+  <script>
+    const form = document.getElementById('upload-form');
+    const fileInput = document.getElementById('file');
+    const submitButton = document.getElementById('submit-button');
+    const statusCard = document.getElementById('status-card');
+    const taskIdEl = document.getElementById('task-id');
+    const taskStatusEl = document.getElementById('task-status');
+    const taskErrorEl = document.getElementById('task-error');
+    const reportLink = document.getElementById('report-link');
+
+    const statusLabels = {
+      queued: '排队中',
+      running: '处理中',
+      succeeded: '已完成',
+      failed: '失败'
+    };
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const file = fileInput.files[0];
+      if (!file) {
+        alert('请选择文件');
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append('file', file);
+
+      statusCard.hidden = false;
+      taskIdEl.textContent = '-';
+      taskStatusEl.textContent = '上传中';
+      taskErrorEl.textContent = '';
+      reportLink.hidden = true;
+      submitButton.disabled = true;
+
+      try {
+        const response = await fetch('/tasks', { method: 'POST', body: formData });
+        const body = await response.json();
+        if (!response.ok) {
+          taskStatusEl.textContent = '上传失败';
+          taskErrorEl.textContent = typeof body.detail === 'string'
+            ? body.detail
+            : JSON.stringify(body.detail);
+          submitButton.disabled = false;
+          return;
+        }
+        taskIdEl.textContent = body.task_id;
+        pollTask(body.task_id);
+      } catch (error) {
+        taskStatusEl.textContent = '上传失败';
+        taskErrorEl.textContent = error.message;
+        submitButton.disabled = false;
+      }
+    });
+
+    async function pollTask(taskId) {
+      try {
+        const response = await fetch(`/tasks/${taskId}`);
+        const task = await response.json();
+        taskIdEl.textContent = task.task_id;
+        taskStatusEl.textContent = statusLabels[task.status] || task.status;
+        taskErrorEl.textContent = task.error || '';
+
+        if (task.status === 'succeeded') {
+          reportLink.href = `/tasks/${taskId}/report`;
+          reportLink.hidden = false;
+          submitButton.disabled = false;
+          return;
+        }
+        if (task.status === 'failed') {
+          submitButton.disabled = false;
+          return;
+        }
+        setTimeout(() => pollTask(taskId), 1000);
+      } catch (error) {
+        taskStatusEl.textContent = '查询失败';
+        taskErrorEl.textContent = error.message;
+        submitButton.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>

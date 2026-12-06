@@ -1,0 +1,19 @@
+# 本地 EEG 数据，不提交到 Git
+data/raw/
+
+# 上传文件
+upload/
+uploads/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.vscode/
+
+# 数据库文件
+tasks.db
+
+# 生成的质控报告
+reports/
