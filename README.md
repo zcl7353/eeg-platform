@@ -10,7 +10,7 @@
 - 质控处理：MNE 读取文件，平均参考、0.5–30 Hz 带通滤波，计算通道峰峰值和标准差，标记异常通道和平坦通道。
 - 报告：每个任务生成通道 CSV 和 HTML 汇总，`/tasks/{id}/report` 返回 HTML。
 - 网页入口：一次选择多个文件，逐任务轮询状态、打开报告。
-- 测试：21 个 pytest 用例，覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口和报告 HTML 转义。
+- 测试：23 个 pytest 用例，覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、报告 HTML 转义和真实 EDF 处理链路。
 
 ## 快速开始
 
@@ -52,6 +52,7 @@ docs/                     数据来源和设计记录
 Dockerfile                容器构建文件
 requirements.txt          运行依赖
 requirements-dev.txt      测试依赖
+pytest.ini                pytest 配置
 .github/workflows/ci.yml  GitHub Actions 测试流程
 ```
 
@@ -107,7 +108,25 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-测试使用 `tmp_path` 隔离数据库和文件，用 `monkeypatch` 替换真实处理函数，不依赖外部数据。
+只跑单元/API 测试，不跑真实处理：
+
+```powershell
+python -m pytest -q -m "not integration"
+```
+
+覆盖率：
+
+```powershell
+python -m pytest --cov=app --cov=eegqc --cov-report=term-missing
+```
+
+测试分两层：
+
+- 单元/API 测试使用 `tmp_path` 隔离数据库和文件，用 `monkeypatch` 替换真实处理函数。
+- 集成测试用 MNE 生成一个 3 通道合成 EDF，走真实的 `process_one` 处理链路，断言任务成功、报告可下载、CSV 存在。
+- 本地存在 `data/raw/eegmmidb/S001/S001R01.edf` 时，额外跑一个公开 EDF 集成测试；CI 没有该文件时自动跳过。
+
+本地覆盖率 84%，其中 `app.py` 93%。CI 覆盖率门禁为 80%。
 
 ## Docker
 
@@ -124,7 +143,7 @@ docker run --rm -p 8000:8000 eeg-platform
 
 1. 安装 `libgomp1`。
 2. 安装 `requirements-dev.txt`。
-3. 运行 `python -m pytest -q`。
+3. 运行 `pytest --cov=app --cov=eegqc --cov-fail-under=80`。
 
 ## 数据来源
 
@@ -153,4 +172,5 @@ docker run --rm -p 8000:8000 eeg-platform
 - 批量任务通过 `BackgroundTasks` 串行执行，没有并发队列。
 - 没有任务取消、重试、超时和崩溃恢复。
 - 报告只包含单文件汇总，没有通道波形和可视化。
+- 公开 EDF 集成测试在 CI 中跳过，因为原始数据不提交；CI 用合成 EDF 覆盖真实处理链路。
 - Docker 镜像未在本机验证，需要安装 Docker 后构建确认。
