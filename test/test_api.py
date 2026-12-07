@@ -214,3 +214,24 @@ def test_batch_rejects_too_large_file(client, monkeypatch):
 def test_batch_requires_files(client):
     response = client.post('/tasks/batch')
     assert response.status_code == 422
+
+
+def test_batch_cleans_up_when_later_file_invalid(client):
+    response = client.post('/tasks/batch', files=[
+        ('files', ('a.edf', b'a')),
+        ('files', ('b.txt', b'b'))
+    ])
+
+    assert response.status_code == 400
+    assert list(app_module.UPLOAD_DIR.iterdir()) == []
+
+def test_batch_cleans_up_when_file_too_large(client, monkeypatch):
+    monkeypatch.setattr(app_module, 'MAX_BYTES', 3)
+
+    response = client.post('/tasks/batch', files=[
+        ('files', ('a.edf', b'aaa')),
+        ('files', ('b.edf', b'bbbb'))
+    ])
+
+    assert response.status_code == 413
+    assert list(app_module.UPLOAD_DIR.iterdir()) == []

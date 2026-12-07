@@ -19,6 +19,7 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 ALLOWED_SUFFIXES = {'.edf', '.set', '.fif', '.bdf'}
 MAX_BYTES = 50 * 1024 * 1024
 MAX_FILES = 20
+CHUNK_SIZE = 1024 * 1024 # 流式写入块大小，每次读1MB
 DB_PATH = Path('tasks.db')
 
 REPORTS_DIR = Path('reports')
@@ -68,6 +69,30 @@ def update_task(
         conn.commit()
     finally:
         conn.close()
+
+# 流式写入函数
+async def save_upload(
+        file:UploadFile,
+        dest:Path,
+        original_name:str
+) -> int:
+    total = 0
+
+    with dest.open('wb') as out:
+        # := 是 Python 的赋值表达式，通常叫 walrus operator。它在同一个表达式里完成两件事：
+        # 把右边的值赋给左边的变量。
+        # 把这个值作为整个表达式的结果返回。
+        while chunk := await file.read(CHUNK_SIZE):
+            total += len(chunk)
+            if total > MAX_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f'{original_name}:file too large'
+                )
+            out.write(chunk)
+    if total == 0:
+        raise HTTPException(status_code=400, detail=f'{original_name}: empty file')
+    return total
 
 def process_task(task_id:int, stored_path:str, original_name:str) -> None:
     try:
@@ -201,35 +226,29 @@ async def create_tasks_batch(
             detail=f'too many files, max {MAX_FILES}',
         )
 
-    prepared: list[tuple[str, str, bytes]] = []
-    for file in files:
-        original_name = Path(file.filename or '').name
-        suffix = Path(original_name).suffix.lower()
-        if suffix not in ALLOWED_SUFFIXES:
-            raise HTTPException(
-                status_code=400,
-                detail=f'{original_name}: unsupported file type',
-            )
+    #逐个校验文件
+    saved:list[tuple[str, Path]] = []
 
-        content = await file.read()
-        if not content:
-            raise HTTPException(
-                status_code=400,
-                detail=f'{original_name}: empty file',
-            )
-        if len(content) > MAX_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f'{original_name}: file too large',
-            )
-        prepared.append((original_name, suffix, content))
+    try:
+        for file in files:
+            original_name = Path(file.filename or '').name
+            suffix = Path(original_name).suffix.lower()
+            if suffix not in ALLOWED_SUFFIXES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f'{original_name}: unsupported file type',
+                    )
 
-    saved: list[tuple[str, Path]] = []
-    for original_name, suffix, content in prepared:
-        dest = UPLOAD_DIR / f'{uuid4().hex}{suffix}'
-        dest.write_bytes(content)
-        saved.append((original_name, dest))
+            dest = UPLOAD_DIR / f'{uuid4().hex}{suffix}'
+            saved.append((original_name, dest))
+            await save_upload(file, dest, original_name)
+    #如果异常则清除所有文件        
+    except Exception:
+        for _, dest in saved:
+            dest.unlink(missing_ok=True)
+        raise
 
+        
     conn = connect_db()
     try:
         rows: list[tuple[int, str, Path]] = []
@@ -240,6 +259,7 @@ async def create_tasks_batch(
             )
             rows.append((cur.lastrowid, original_name, dest))
         conn.commit()
+    #如果异常则清除所有文件
     except Exception:
         conn.rollback()
         for _, dest in saved:
