@@ -18,6 +18,7 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 
 ALLOWED_SUFFIXES = {'.edf', '.set', '.fif', '.bdf'}
 MAX_BYTES = 50 * 1024 * 1024
+MAX_FILES = 20
 DB_PATH = Path('tasks.db')
 
 REPORTS_DIR = Path('reports')
@@ -152,9 +153,9 @@ async def create_task(
     background_tasks:BackgroundTasks,
     file:UploadFile = File(...),
     ):
-    original_name = file.filename or ''
+    original_name = Path(file.filename or '').name
 
-    suffix = Path(file.filename or '').suffix.lower()
+    suffix = Path(original_name).suffix.lower()
     if suffix not in ALLOWED_SUFFIXES:
         raise HTTPException(status_code=400, detail='unsupported file type')
     
@@ -185,3 +186,78 @@ async def create_task(
             'status': 'queued',
             'filename': original_name,
             }
+
+
+@app.post('/tasks/batch', status_code=201)
+async def create_tasks_batch(
+    background_tasks: BackgroundTasks,
+    files: list[UploadFile] = File(...),
+):
+    if not files:
+        raise HTTPException(status_code=400, detail='no files')
+    if len(files) > MAX_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f'too many files, max {MAX_FILES}',
+        )
+
+    prepared: list[tuple[str, str, bytes]] = []
+    for file in files:
+        original_name = Path(file.filename or '').name
+        suffix = Path(original_name).suffix.lower()
+        if suffix not in ALLOWED_SUFFIXES:
+            raise HTTPException(
+                status_code=400,
+                detail=f'{original_name}: unsupported file type',
+            )
+
+        content = await file.read()
+        if not content:
+            raise HTTPException(
+                status_code=400,
+                detail=f'{original_name}: empty file',
+            )
+        if len(content) > MAX_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f'{original_name}: file too large',
+            )
+        prepared.append((original_name, suffix, content))
+
+    saved: list[tuple[str, Path]] = []
+    for original_name, suffix, content in prepared:
+        dest = UPLOAD_DIR / f'{uuid4().hex}{suffix}'
+        dest.write_bytes(content)
+        saved.append((original_name, dest))
+
+    conn = connect_db()
+    try:
+        rows: list[tuple[int, str, Path]] = []
+        for original_name, dest in saved:
+            cur = conn.execute(
+                'INSERT INTO tasks (status, filename, stored_path) values (?, ?, ?)',
+                ('queued', original_name, str(dest)),
+            )
+            rows.append((cur.lastrowid, original_name, dest))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        for _, dest in saved:
+            dest.unlink(missing_ok=True)
+        raise
+    finally:
+        conn.close()
+
+    for task_id, original_name, dest in rows:
+        background_tasks.add_task(process_task, task_id, str(dest), original_name)
+
+    return {
+        'tasks': [
+            {
+                'task_id': task_id,
+                'status': 'queued',
+                'filename': original_name,
+            }
+            for task_id, original_name, _ in rows
+        ]
+    }

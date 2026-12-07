@@ -12,7 +12,7 @@
       color: #1f2328;
     }
     main {
-      max-width: 720px;
+      max-width: 900px;
       margin: 48px auto;
       padding: 0 20px;
     }
@@ -37,9 +37,14 @@
       cursor: pointer;
     }
     button:disabled { background: #8c959f; cursor: not-allowed; }
-    .row { margin: 8px 0; }
-    .label { color: #57606a; margin-right: 8px; }
-    .status { font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td {
+      border-bottom: 1px solid #d0d7de;
+      padding: 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #f6f8fa; }
     .error { color: #b00020; white-space: pre-wrap; }
     a { color: #0969da; }
   </style>
@@ -47,21 +52,30 @@
 <body>
   <main>
     <h1>EEG 质控平台</h1>
-    <p class="intro">上传一个 EEG 文件，平台排队处理并生成质控报告。</p>
+    <p class="intro">一次选择一个或多个 EEG 文件，平台排队处理并生成质控报告。</p>
 
     <section class="card">
       <form id="upload-form">
         <label for="file">选择文件</label>
-        <input id="file" type="file" accept=".edf,.bdf,.fif,.set" required>
+        <input id="file" type="file" accept=".edf,.bdf,.fif,.set" multiple required>
         <button id="submit-button" type="submit">上传并质控</button>
       </form>
+      <p id="batch-error" class="error"></p>
     </section>
 
-    <section id="status-card" class="card" hidden>
-      <div class="row"><span class="label">任务编号</span><span id="task-id">-</span></div>
-      <div class="row"><span class="label">状态</span><span id="task-status" class="status">-</span></div>
-      <div class="row"><span class="label">错误</span><span id="task-error" class="error"></span></div>
-      <div class="row"><a id="report-link" href="#" target="_blank" hidden>查看质控报告</a></div>
+    <section id="task-card" class="card" hidden>
+      <table>
+        <thead>
+          <tr>
+            <th>文件</th>
+            <th>任务编号</th>
+            <th>状态</th>
+            <th>错误</th>
+            <th>报告</th>
+          </tr>
+        </thead>
+        <tbody id="task-body"></tbody>
+      </table>
     </section>
   </main>
 
@@ -69,11 +83,9 @@
     const form = document.getElementById('upload-form');
     const fileInput = document.getElementById('file');
     const submitButton = document.getElementById('submit-button');
-    const statusCard = document.getElementById('status-card');
-    const taskIdEl = document.getElementById('task-id');
-    const taskStatusEl = document.getElementById('task-status');
-    const taskErrorEl = document.getElementById('task-error');
-    const reportLink = document.getElementById('report-link');
+    const taskCard = document.getElementById('task-card');
+    const taskBody = document.getElementById('task-body');
+    const batchError = document.getElementById('batch-error');
 
     const statusLabels = {
       queued: '排队中',
@@ -84,65 +96,105 @@
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const file = fileInput.files[0];
-      if (!file) {
+      const files = Array.from(fileInput.files);
+      if (files.length === 0) {
         alert('请选择文件');
         return;
       }
 
       const formData = new FormData();
-      formData.append('file', file);
+      files.forEach((file) => formData.append('files', file));
 
-      statusCard.hidden = false;
-      taskIdEl.textContent = '-';
-      taskStatusEl.textContent = '上传中';
-      taskErrorEl.textContent = '';
-      reportLink.hidden = true;
+      batchError.textContent = '';
+      taskBody.replaceChildren();
+      taskCard.hidden = false;
       submitButton.disabled = true;
 
       try {
-        const response = await fetch('/tasks', { method: 'POST', body: formData });
+        const response = await fetch('/tasks/batch', {
+          method: 'POST',
+          body: formData
+        });
         const body = await response.json();
+
         if (!response.ok) {
-          taskStatusEl.textContent = '上传失败';
-          taskErrorEl.textContent = typeof body.detail === 'string'
+          batchError.textContent = typeof body.detail === 'string'
             ? body.detail
             : JSON.stringify(body.detail);
           submitButton.disabled = false;
           return;
         }
-        taskIdEl.textContent = body.task_id;
-        pollTask(body.task_id);
+
+        body.tasks.forEach((task) => {
+          addTaskRow(task);
+          pollTask(task.task_id);
+        });
+        submitButton.disabled = false;
       } catch (error) {
-        taskStatusEl.textContent = '上传失败';
-        taskErrorEl.textContent = error.message;
+        batchError.textContent = error.message;
         submitButton.disabled = false;
       }
     });
+
+    function addTaskRow(task) {
+      const tr = document.createElement('tr');
+
+      const fileCell = document.createElement('td');
+      fileCell.textContent = task.filename;
+
+      const idCell = document.createElement('td');
+      idCell.textContent = task.task_id;
+
+      const statusCell = document.createElement('td');
+      statusCell.id = `status-${task.task_id}`;
+      statusCell.textContent = statusLabels[task.status] || task.status;
+
+      const errorCell = document.createElement('td');
+      errorCell.id = `error-${task.task_id}`;
+      errorCell.className = 'error';
+
+      const reportCell = document.createElement('td');
+      const link = document.createElement('a');
+      link.id = `report-${task.task_id}`;
+      link.href = `/tasks/${task.task_id}/report`;
+      link.target = '_blank';
+      link.textContent = '查看报告';
+      link.hidden = true;
+      reportCell.appendChild(link);
+
+      tr.append(fileCell, idCell, statusCell, errorCell, reportCell);
+      taskBody.appendChild(tr);
+    }
 
     async function pollTask(taskId) {
       try {
         const response = await fetch(`/tasks/${taskId}`);
         const task = await response.json();
-        taskIdEl.textContent = task.task_id;
-        taskStatusEl.textContent = statusLabels[task.status] || task.status;
-        taskErrorEl.textContent = task.error || '';
+
+        const statusCell = document.getElementById(`status-${taskId}`);
+        const errorCell = document.getElementById(`error-${taskId}`);
+        const reportLink = document.getElementById(`report-${taskId}`);
+
+        if (!statusCell) {
+          return;
+        }
+
+        statusCell.textContent = statusLabels[task.status] || task.status;
+        errorCell.textContent = task.error || '';
 
         if (task.status === 'succeeded') {
-          reportLink.href = `/tasks/${taskId}/report`;
           reportLink.hidden = false;
-          submitButton.disabled = false;
           return;
         }
         if (task.status === 'failed') {
-          submitButton.disabled = false;
           return;
         }
         setTimeout(() => pollTask(taskId), 1000);
       } catch (error) {
-        taskStatusEl.textContent = '查询失败';
-        taskErrorEl.textContent = error.message;
-        submitButton.disabled = false;
+        const statusCell = document.getElementById(`status-${taskId}`);
+        const errorCell = document.getElementById(`error-${taskId}`);
+        if (statusCell) statusCell.textContent = '查询失败';
+        if (errorCell) errorCell.textContent = error.message;
       }
     }
   </script>

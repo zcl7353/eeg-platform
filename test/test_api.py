@@ -145,3 +145,72 @@ def test_index_return_html(client):
     assert response.status_code == 200
     assert response.headers['content-type'].startswith('text/html')
     assert 'EEG 质控平台' in response.text
+
+
+def test_batch_create_tasks(client):
+    response = client.post('/tasks/batch', files=[
+        ('files', ('a.edf', b'a')),
+        ('files', ('b.edf', b'b')),
+    ])
+
+    assert response.status_code == 201
+    tasks = response.json()['tasks']
+    assert len(tasks) == 2
+    assert tasks[0]['filename'] == 'a.edf'
+    assert tasks[1]['filename'] == 'b.edf'
+
+    for task in tasks:
+        status = client.get(f"/tasks/{task['task_id']}").json()
+        assert status['status'] == 'succeeded'
+
+
+def test_batch_rejects_unsupported_suffix_and_creates_nothing(client):
+    response = client.post('/tasks/batch', files=[
+        ('files', ('a.edf', b'a')),
+        ('files', ('bad.txt', b'b')),
+    ])
+
+    assert response.status_code == 400
+    assert 'bad.txt' in response.json()['detail']
+
+    conn = app_module.connect_db()
+    count = conn.execute('SELECT count(*) FROM tasks').fetchone()[0]
+    conn.close()
+    assert count == 0
+
+
+def test_batch_rejects_empty_file(client):
+    response = client.post('/tasks/batch', files=[
+        ('files', ('empty.edf', b'')),
+    ])
+
+    assert response.status_code == 400
+    assert 'empty.edf' in response.json()['detail']
+
+
+def test_batch_rejects_too_many_files(client, monkeypatch):
+    monkeypatch.setattr(app_module, 'MAX_FILES', 1)
+
+    response = client.post('/tasks/batch', files=[
+        ('files', ('a.edf', b'a')),
+        ('files', ('b.edf', b'b')),
+    ])
+
+    assert response.status_code == 400
+    assert response.json()['detail'] == 'too many files, max 1'
+
+
+def test_batch_rejects_too_large_file(client, monkeypatch):
+    monkeypatch.setattr(app_module, 'MAX_BYTES', 3)
+
+    response = client.post('/tasks/batch', files=[
+        ('files', ('big.edf', b'1234')),
+    ])
+
+    assert response.status_code == 413
+    assert 'big.edf' in response.json()['detail']
+
+
+def test_batch_requires_files(client):
+    response = client.post('/tasks/batch')
+    assert response.status_code == 422
