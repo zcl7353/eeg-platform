@@ -36,8 +36,13 @@ def test_health(client):
     assert response.json() == {'status':'ok'}
 
 
-def test_create_task_rejects_unsupported_suffix(client):
-    response = client.post('/tasks', files={'file':('bad.txt', b'hello')})
+@pytest.mark.parametrize('filename', [
+    'bad.txt',
+    'bad.exe',
+    'noext',
+])
+def test_create_task_rejects_unsupported_suffix(client, filename):
+    response = client.post('/tasks', files={'file':(filename, b'hello')})
     assert response.status_code == 400
     assert response.json()['detail'] == 'unsupported file type'
 
@@ -164,14 +169,19 @@ def test_batch_create_tasks(client):
         assert status['status'] == 'succeeded'
 
 
-def test_batch_rejects_unsupported_suffix_and_creates_nothing(client):
+@pytest.mark.parametrize('filename', [
+    'bad.txt',
+    'bad.exe',
+    'noext',
+])
+def test_batch_rejects_unsupported_suffix_and_creates_nothing(client, filename):
     response = client.post('/tasks/batch', files=[
         ('files', ('a.edf', b'a')),
-        ('files', ('bad.txt', b'b')),
+        ('files', (filename, b'b')),
     ])
 
     assert response.status_code == 400
-    assert 'bad.txt' in response.json()['detail']
+    assert filename in response.json()['detail']
 
     conn = app_module.connect_db()
     count = conn.execute('SELECT count(*) FROM tasks').fetchone()[0]
