@@ -37,9 +37,27 @@ def preprocess(raw: mne.io.BaseRaw, cfg: Config) -> mne.io.BaseRaw:
 def process_one(path: str, cfg: Config, out_dir: str) -> dict[str, Any]:
     """处理单个文件，返回一条汇总记录。"""
     path = Path(path)
-    raw = preprocess(load_raw(path), cfg)
+    raw = load_raw(path)
 
-    metrics = channel_metrics(raw, cfg.qc.peak_to_peak_uv, cfg.qc.flat_std_uv)
+    # 在平均参考和滤波之前，先算采集阶段的指标。
+    raw_uv = raw.get_data() * 1e6
+    raw_std = raw_uv.std(axis=1)
+    raw_flat = raw_std < cfg.qc.flat_std_uv
+
+    raw = preprocess(raw, cfg)
+    metrics = channel_metrics(
+        raw,
+        cfg.qc.peak_to_peak_uv,
+        cfg.qc.flat_std_uv,
+    )
+    metrics = metrics.rename(columns={'flat':'flat_processed'})
+
+    metrics['std_raw_uv'] = raw_std
+    metrics['flat_raw'] = raw_flat
+
+    # 采集阶段已经平坦的通道，不再因为平均参考放大而被标成异常。
+    metrics.loc[metrics['flat_raw'], 'bad_ptp'] = False
+
     out_path = Path(out_dir) / f"{path.stem}_channels.csv"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     metrics.to_csv(out_path, index=False)
@@ -49,7 +67,8 @@ def process_one(path: str, cfg: Config, out_dir: str) -> dict[str, Any]:
         "n_channels": len(raw.ch_names),
         "sfreq": float(raw.info["sfreq"]),
         "bad_channels": int(metrics["bad_ptp"].sum()),
-        "flat_channels": int(metrics["flat"].sum()),
+        "flat_channels": int(metrics["flat_raw"].sum()),
+        'flat_channels_processed': int(metrics['flat_processed'].sum()),
         "metrics_csv": str(out_path),
         "status": "ok",
     }
