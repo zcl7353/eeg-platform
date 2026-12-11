@@ -2,33 +2,8 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 import app as app_module
-
-# fixture是预先准备函数，可以直接作为其他函数的参数，自动调用并用返回的对象参与其他函数
-@pytest.fixture()
-def client(tmp_path, monkeypatch):
-    '''
-    tmp_path：pytest 给每个测试一个临时目录，数据库、上传文件、报告都写在这里，不会碰到真实数据。
-    monkeypatch：临时替换模块里的变量或函数，测试结束后自动恢复。
-    TestClient：不启动 uvicorn，直接把请求发给 FastAPI 应用，速度快。
-    fake_process：替换真实处理函数，测试 API 时不跑文件的处理相关过程；上传测试只关心接口和数据库。
-    '''
-    monkeypatch.setattr(app_module, 'DB_PATH', tmp_path / 'tasks.db') # 测试时把app.py里的变量DB_PATH替换为临时测试生成的文件
-    monkeypatch.setattr(app_module, 'UPLOAD_DIR', tmp_path / 'uploads')
-    monkeypatch.setattr(app_module, 'REPORTS_DIR', tmp_path / 'reports')
-    app_module.UPLOAD_DIR.mkdir()
-    app_module.REPORTS_DIR.mkdir()
-    app_module.init_db()
-
-    def fake_process(task_id, stored_path, original_name):
-        app_module.update_task(task_id, 'succeeded')
-
-    # 测试时把app.py里的process_task函数替换为fake_process，因为当前只测试EEG平台，不测试EEGqc的功能
-    monkeypatch.setattr(app_module, 'process_task', fake_process)
-    return TestClient(app_module.app)
-
 
 def test_health(client):
     response = client.get('/health')
@@ -234,6 +209,7 @@ def test_batch_cleans_up_when_later_file_invalid(client):
 
     assert response.status_code == 400
     assert list(app_module.UPLOAD_DIR.iterdir()) == []
+
 
 def test_batch_cleans_up_when_file_too_large(client, monkeypatch):
     monkeypatch.setattr(app_module, 'MAX_BYTES', 3)

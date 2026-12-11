@@ -10,7 +10,7 @@
 - 质控处理：MNE 读取文件，平均参考、0.5–30 Hz 带通滤波，计算通道峰峰值和标准差，标记异常通道和平坦通道。
 - 报告：每个任务生成通道 CSV 和 HTML 汇总，`/tasks/{id}/report` 返回 HTML。
 - 网页入口：一次选择多个文件，逐任务轮询状态、打开报告。
-- 测试：28 个 pytest 用例，覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、报告 HTML 转义、真实 EDF 处理链路和采集阶段平坦通道检测；非法后缀用 `pytest.mark.parametrize` 做参数化负向测试。
+- 测试：31 个 pytest 用例，覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、报告 HTML 转义、真实 EDF 处理链路、采集阶段平坦通道检测和规则集记录；非法后缀用 `pytest.mark.parametrize` 做参数化负向测试。
 
 ## 快速开始
 
@@ -126,7 +126,7 @@ python -m pytest --cov=app --cov=eegqc --cov-report=term-missing
 - 集成测试用 MNE 生成一个 3 通道合成 EDF，走真实的 `process_one` 处理链路，断言任务成功、报告可下载、CSV 存在。
 - 本地存在 `data/raw/eegmmidb/S001/S001R01.edf` 时，额外跑一个公开 EDF 集成测试；CI 没有该文件时自动跳过。
 
-本地覆盖率 85%，其中 `app.py` 93%。CI 覆盖率门禁为 80%。
+本地覆盖率 87%，其中 `app.py` 93%。CI 覆盖率门禁为 80%。
 
 ## Docker
 

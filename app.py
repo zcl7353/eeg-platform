@@ -1,12 +1,21 @@
+import hashlib
 import sqlite3
 import traceback
 from pathlib import Path
 from uuid import uuid4
-from fastapi import FastAPI, BackgroundTasks, File, UploadFile, HTTPException, Request
+from fastapi import (
+    FastAPI, 
+    BackgroundTasks,
+    File, 
+    Form,
+    UploadFile, 
+    HTTPException, 
+    Request
+    )
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.templating import Jinja2Templates
 
-from eegqc.config import Config
+from eegqc.config import Config, load_config
 from eegqc.pipeline import process_one
 from eegqc.report import write_report
 
@@ -29,6 +38,22 @@ REPORTS_DIR.mkdir(exist_ok=True)
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / 'templates'))
 
+RULES_DIR = BASE_DIR / 'rules'
+RULES_DIR.mkdir(exist_ok=True)
+
+
+def load_rule_set(name: str) -> tuple[Config, str]:
+    if not name.isidentifier():
+        raise HTTPException(status_code=400, detail='invalid rule set name')
+
+    path = (RULES_DIR / f'{name}.yaml').resolve()
+    if path.parent != RULES_DIR.resolve() or not path.is_file():
+        raise HTTPException(status_code=400, detail=f'unknown rule set: {name}')
+
+    cfg = load_config(path)
+    rule_hash = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    return cfg, rule_hash
+
 
 def connect_db() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
@@ -46,13 +71,27 @@ def init_db() -> None:
                 filename TEXT NOT NULL,
                 stored_path TEXT NOT NULL,
                 error TEXT,
-                result_path TEXT
+                result_path TEXT,
+                rule_set TEXT NOT NULL DEFAULT 'default',
+                rule_hash TEXT
             )
             """
         )
         conn.commit()
+
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(tasks)')}
+        if 'rule_set' not in columns:
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN rule_set TEXT NOT Null DEFAULT 'default'"
+            )
+        if 'rule_hash' not in columns:
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN rule_hash TEXT"
+            )
+        conn.commit()
     finally:
         conn.close()
+
 
 def update_task(
         task_id:int, 
@@ -94,16 +133,20 @@ async def save_upload(
         raise HTTPException(status_code=400, detail=f'{original_name}: empty file')
     return total
 
-def process_task(task_id:int, stored_path:str, original_name:str) -> None:
+def process_task(task_id:int, stored_path:str, original_name:str, rule_set:str) -> None:
     try:
         update_task(task_id, 'running')
-        out_dir = REPORTS_DIR / str(task_id)
-        result = process_one(stored_path, Config(), str(out_dir))
+        cfg, rule_hash = load_rule_set(rule_set)
 
-        display_name = Path(original_name).name
-        result['file'] = display_name
+        out_dir = REPORTS_DIR / str(task_id)
+        result = process_one(stored_path, cfg, str(out_dir))
+
+        result['file'] = Path(original_name).name
+        result['rule_set'] = rule_set
+        result['rule_hash'] = rule_hash
+
         csv_path = Path(result['metrics_csv'])
-        new_csv = out_dir / f'{Path(display_name).stem}_channels.csv'
+        new_csv = out_dir / f'{Path(original_name).stem}_channels.csv'
         csv_path.rename(new_csv)
         result['metrics_csv'] = str(new_csv)
 
@@ -127,13 +170,13 @@ def index(request:Request):
     return templates.TemplateResponse(request=request, name='index.html')
 
 
-
 @app.get('/tasks/{task_id}')
 def get_task(task_id: int):
     conn = connect_db()
     try:
         row = conn.execute(
-            'SELECT id, status, filename, error, result_path from tasks WHERE id = ?',
+            'SELECT id, status, filename, error, result_path, rule_set, rule_hash '
+            'FROM tasks WHERE id = ?',
             (task_id,),
         ).fetchone()
     finally:
@@ -146,7 +189,9 @@ def get_task(task_id: int):
         'status':row['status'],
         'filename':row['filename'],
         'error':row['error'],
-        'result_path':row['result_path']
+        'result_path':row['result_path'],
+        'rule_set':row['rule_set'],
+        'rule_hash':row['rule_hash'],
     }
 
 
@@ -177,6 +222,7 @@ def get_report(task_id:int):
 async def create_task(      
     background_tasks:BackgroundTasks,
     file:UploadFile = File(...),
+    rule_set:str = Form('default'), 
     ):
     original_name = Path(file.filename or '').name
 
@@ -193,23 +239,27 @@ async def create_task(
     dest = UPLOAD_DIR / f'{uuid4().hex}{suffix}'
     dest.write_bytes(content)
 
+    _cfg, rule_hash = load_rule_set(rule_set)
+
     conn = connect_db()
     try:
         cur = conn.execute(
-            'INSERT INTO tasks (status, filename, stored_path) values (?, ?, ?)',
-            ('queued', original_name, str(dest)),
+            'INSERT INTO tasks' 
+            '(status, filename, stored_path, rule_set, rule_hash) values (?, ?, ?, ?, ?)',
+            ('queued', original_name, str(dest), rule_set, rule_hash),
         )
         conn.commit()
         task_id = cur.lastrowid
     finally:
         conn.close()
 
-    background_tasks.add_task(process_task, task_id, str(dest), original_name)
+    background_tasks.add_task(process_task, task_id, str(dest), original_name, rule_set)
 
     return {
             'task_id': task_id,
             'status': 'queued',
             'filename': original_name,
+            'rule_set': rule_set,
             }
 
 
@@ -217,6 +267,7 @@ async def create_task(
 async def create_tasks_batch(
     background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
+    rule_set: str = Form('default')
 ):
     if not files:
         raise HTTPException(status_code=400, detail='no files')
@@ -248,14 +299,16 @@ async def create_tasks_batch(
             dest.unlink(missing_ok=True)
         raise
 
-        
+    _cfg, rule_hash = load_rule_set(rule_set)
+
     conn = connect_db()
     try:
         rows: list[tuple[int, str, Path]] = []
         for original_name, dest in saved:
             cur = conn.execute(
-                'INSERT INTO tasks (status, filename, stored_path) values (?, ?, ?)',
-                ('queued', original_name, str(dest)),
+                'INSERT INTO tasks (status, filename, stored_path, rule_set, rule_hash) '
+                'values (?, ?, ?, ?, ?)',
+                ('queued', original_name, str(dest), rule_set, rule_hash),
             )
             rows.append((cur.lastrowid, original_name, dest))
         conn.commit()
@@ -269,7 +322,7 @@ async def create_tasks_batch(
         conn.close()
 
     for task_id, original_name, dest in rows:
-        background_tasks.add_task(process_task, task_id, str(dest), original_name)
+        background_tasks.add_task(process_task, task_id, str(dest), original_name, rule_set)
 
     return {
         'tasks': [
@@ -279,5 +332,6 @@ async def create_tasks_batch(
                 'filename': original_name,
             }
             for task_id, original_name, _ in rows
-        ]
+        ],
+        'rule_set': rule_set,
     }

@@ -32,6 +32,7 @@ TEMPLATE = """<!DOCTYPE html>
     <tr>
       <th>文件</th><th>通道数</th><th>采样率</th>
       <th>异常通道</th><th>平坦通道</th><th>状态</th>
+      <th>规则集</th>
     </tr>
     {% for r in rows %}
     <tr>
@@ -41,6 +42,7 @@ TEMPLATE = """<!DOCTYPE html>
       <td>{{ r.bad_channels if r.bad_channels is defined else "-" }}</td>
       <td>{{ r.flat_channels if r.flat_channels is defined else "-" }}</td>
       <td class="{{ 'failed' if r.status == 'failed' else '' }}">{{ r.status }}</td>
+      <td>{{ r.rule_set if r.rule_set is defined else "-"}}</td>
     </tr>
     {% endfor %}
   </table>

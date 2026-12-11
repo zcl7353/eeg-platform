@@ -8,7 +8,7 @@ from __future__ import annotations
 import mne
 import numpy as np
 import pandas as pd
-
+import scipy
 
 def channel_metrics(
     raw: mne.io.BaseRaw,
