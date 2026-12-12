@@ -28,3 +28,10 @@ jobs:
           --cov=app --cov=eegqc
           --cov-report=term-missing
           --cov-fail-under=80
+
+      - name: Check regression baseline
+        run: >-
+          python scripts/check_regression.py
+          test/fixtures/regression.edf
+          --rule default
+          --baseline baselines/regression_default.json

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "file": {
+    "name": "regression.edf",
+    "sha256": "ca4b41d22ecb92e95cbe263c05d9fb24ca36cb4b3a2e40499dac124d455da5f4"
+  },
+  "rule_set": "default",
+  "rule_hash": "494d446a2edc",
+  "summary": {
+    "n_channels": 3,
+    "sfreq": 100.0
+  },
+  "channels": [
+    {
+      "channel": "Fz",
+      "peak_to_peak_uv": 41.62540009949542,
+      "std_uv": 8.972740564784495,
+      "std_raw_uv": 0.0,
+      "bad_ptp": false,
+      "flat_raw": true,
+      "flat_processed": false
+    },
+    {
+      "channel": "Cz",
+      "peak_to_peak_uv": 46.03315051453052,
+      "std_uv": 11.773054642969935,
+      "std_raw_uv": 14.142253295250683,
+      "bad_ptp": false,
+      "flat_raw": false,
+      "flat_processed": false
+    },
+    {
+      "channel": "Pz",
+      "peak_to_peak_uv": 60.45120744638592,
+      "std_uv": 15.129496545462095,
+      "std_raw_uv": 21.213219820792375,
+      "bad_ptp": false,
+      "flat_raw": false,
+      "flat_processed": false
+    }
+  ]
+}
