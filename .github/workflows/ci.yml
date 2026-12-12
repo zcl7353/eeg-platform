@@ -35,3 +35,23 @@ jobs:
           test/fixtures/regression.edf
           --rule default
           --baseline baselines/regression_default.json
+
+      - name: Build Docker image
+        run: docker build -t eeg-platform:ci .
+
+      - name: Start container
+        run: |
+          docker run -d --name eeg-ci -p 8000:8000 egg-platform:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/health
+          curl -fsS http://127.0.0.1:8000/rules | tee /tmp/rules.json
+          grep -q 'default' /tmp/rules.json
+
+      - name: Stop container
+        if: always()
+        run: docker rm -f eeg-ci
