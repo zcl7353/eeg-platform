@@ -11,11 +11,12 @@
 - 报告：每个任务生成通道 CSV 和 HTML 汇总，`/tasks/{id}/report` 返回 HTML。
 - 网页入口：一次选择多个文件，逐任务轮询状态、打开报告。
 - 规则集：内置 `default` 和 `strict` 两套 YAML 规则，任务记录规则名和内容 hash；`/rules` 返回可选规则，网页上传时可以选择。
-- 测试：34 个 pytest 用例，覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、报告 HTML 转义、真实 EDF 处理链路、采集阶段平坦通道检测和规则集记录；非法后缀用 `pytest.mark.parametrize` 做参数化负向测试。
+- 回归基线：固定合成 EDF、规则 hash 和通道指标保存在 `baselines/`，CI 比较当前处理结果与基线，报告数值漂移、标签变化和规则变更。
+- 测试：37 个 pytest 用例，覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、报告 HTML 转义、真实 EDF 处理链路、采集阶段平坦通道检测、规则集记录和回归比较；非法后缀用 `pytest.mark.parametrize` 做参数化负向测试。
 
 ## 快速开始
 
-要求 Python 3.10 及以上。MNE 依赖较多，首次安装需要几分钟。
+要求 Python 3.12 及以上。MNE 依赖较多，首次安装需要几分钟。
 
 ```powershell
 python -m venv .venv
@@ -44,8 +45,10 @@ E:\pyproject\eegqc\.venv\Scripts\python.exe -m uvicorn app:app --reload
 app.py                    FastAPI 应用：上传、任务、报告、首页
 eegqc/                    质控库：读取、预处理、指标、报告模板
 rules/                    质控规则 YAML
+scripts/                  回归 baseline 生成和检查脚本
+baselines/                回归 baseline JSON
 templates/index.html      网页入口
-test/                     pytest 测试
+test/                     pytest 测试和固定 EDF
 data/raw/                 本地公共数据，不提交
 uploads/                  上传文件，不提交
 reports/                  生成的报告，不提交
@@ -130,8 +133,11 @@ python -m pytest --cov=app --cov=eegqc --cov-report=term-missing
 - 单元/API 测试使用 `tmp_path` 隔离数据库和文件，用 `monkeypatch` 替换真实处理函数。
 - 集成测试用 MNE 生成一个 3 通道合成 EDF，走真实的 `process_one` 处理链路，断言任务成功、报告可下载、CSV 存在。
 - 本地存在 `data/raw/eegmmidb/S001/S001R01.edf` 时，额外跑一个公开 EDF 集成测试；CI 没有该文件时自动跳过。
+- 回归检查使用固定的 `test/fixtures/regression.edf` 和 `baselines/regression_default.json`，不依赖公开数据。
 
 本地覆盖率 87%，其中 `app.py` 93%。CI 覆盖率门禁为 80%。
+
+回归检查需要和 baseline 相同的数值环境。`requirements.txt` 固定了 MNE、NumPy、Pandas 和 SciPy 版本；升级这些依赖时，要同时评估并重新生成 baseline。
 
 ## Docker
 
@@ -149,6 +155,7 @@ docker run --rm -p 8000:8000 eeg-platform
 1. 安装 `libgomp1`。
 2. 安装 `requirements-dev.txt`。
 3. 运行 `pytest --cov=app --cov=eegqc --cov-fail-under=80`。
+4. 运行 `scripts/check_regression.py`，比较当前指标与 `baselines/regression_default.json`。
 
 ## 数据来源
 
