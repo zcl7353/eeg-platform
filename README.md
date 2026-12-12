@@ -10,7 +10,8 @@
 - 质控处理：MNE 读取文件，平均参考、0.5–30 Hz 带通滤波，计算通道峰峰值和标准差，标记异常通道和平坦通道。
 - 报告：每个任务生成通道 CSV 和 HTML 汇总，`/tasks/{id}/report` 返回 HTML。
 - 网页入口：一次选择多个文件，逐任务轮询状态、打开报告。
-- 测试：31 个 pytest 用例，覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、报告 HTML 转义、真实 EDF 处理链路、采集阶段平坦通道检测和规则集记录；非法后缀用 `pytest.mark.parametrize` 做参数化负向测试。
+- 规则集：内置 `default` 和 `strict` 两套 YAML 规则，任务记录规则名和内容 hash；`/rules` 返回可选规则，网页上传时可以选择。
+- 测试：34 个 pytest 用例，覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、报告 HTML 转义、真实 EDF 处理链路、采集阶段平坦通道检测和规则集记录；非法后缀用 `pytest.mark.parametrize` 做参数化负向测试。
 
 ## 快速开始
 
@@ -42,6 +43,7 @@ E:\pyproject\eegqc\.venv\Scripts\python.exe -m uvicorn app:app --reload
 ```text
 app.py                    FastAPI 应用：上传、任务、报告、首页
 eegqc/                    质控库：读取、预处理、指标、报告模板
+rules/                    质控规则 YAML
 templates/index.html      网页入口
 test/                     pytest 测试
 data/raw/                 本地公共数据，不提交
@@ -64,6 +66,7 @@ pytest.ini                pytest 配置
 | --- | --- | --- |
 | GET | `/` | 网页入口 |
 | GET | `/health` | 健康检查 |
+| GET | `/rules` | 返回可用规则集及其 hash |
 | POST | `/tasks` | 上传单个文件并创建任务，返回 201 |
 | POST | `/tasks/batch` | 上传多个文件并批量创建任务，返回 201 |
 | GET | `/tasks/{task_id}` | 查询任务状态 |
@@ -84,7 +87,9 @@ queued -> running -> succeeded
   "status": "succeeded",
   "filename": "S001R01.edf",
   "error": null,
-  "result_path": "reports/1/report.html"
+  "result_path": "reports/1/report.html",
+  "rule_set": "default",
+  "rule_hash": "a1b2c3d4e5f6"
 }
 ```
 
@@ -93,8 +98,8 @@ queued -> running -> succeeded
 ```json
 {
   "tasks": [
-    {"task_id": 1, "status": "queued", "filename": "S001R01.edf"},
-    {"task_id": 2, "status": "queued", "filename": "S001R02.edf"}
+    {"task_id": 1, "status": "queued", "filename": "S001R01.edf", "rule_set": "default"},
+    {"task_id": 2, "status": "queued", "filename": "S001R02.edf", "rule_set": "default"}
   ]
 }
 ```
@@ -162,7 +167,7 @@ docker run --rm -p 8000:8000 eeg-platform
 - 报告用 Jinja2 `autoescape=True` 渲染，防止文件名中的 HTML 注入。
 - 当前用 FastAPI `BackgroundTasks` 在进程内处理，适合单机 MVP。进程重启时正在处理的任务会停留在 `running`，生产环境应换成 Celery、RQ 或独立 worker，并增加任务恢复。
 - SQLite 适合单机；多用户、多实例部署时换 PostgreSQL。
-- QC 默认阈值 150 µV / 0.5 µV 是示例值，实际研究需要按数据调整。
+- QC 默认阈值 150 µV / 0.5 µV 是示例值，实际研究需要按数据调整；`strict` 规则集只用于演示规则选择，不代表临床标准。
 
 ## 已知限制
 

@@ -27,6 +27,12 @@
     }
     label { display: block; font-weight: 600; margin-bottom: 8px; }
     input[type="file"] { display: block; margin-bottom: 16px; }
+    select {
+      display: block;
+      margin-bottom: 16px;
+      padding: 8px;
+      font-size: 14px;
+    }
     button {
       background: #0969da;
       color: #fff;
@@ -56,6 +62,9 @@
 
     <section class="card">
       <form id="upload-form">
+        <label for="rule_set">质控规则</label>
+        <select id="rule_set" name="rule_set"></select>
+
         <label for="file">选择文件</label>
         <input id="file" type="file" accept=".edf,.bdf,.fif,.set" multiple required>
         <button id="submit-button" type="submit">上传并质控</button>
@@ -70,6 +79,7 @@
             <th>文件</th>
             <th>任务编号</th>
             <th>状态</th>
+            <th>规则</th>
             <th>错误</th>
             <th>报告</th>
           </tr>
@@ -82,6 +92,7 @@
   <script>
     const form = document.getElementById('upload-form');
     const fileInput = document.getElementById('file');
+    const ruleSelect = document.getElementById('rule_set');
     const submitButton = document.getElementById('submit-button');
     const taskCard = document.getElementById('task-card');
     const taskBody = document.getElementById('task-body');
@@ -101,8 +112,13 @@
         alert('请选择文件');
         return;
       }
+      if (!ruleSelect.value) {
+        alert('质控规则尚未加载');
+        return;
+      }
 
       const formData = new FormData();
+      formData.append('rule_set', ruleSelect.value);
       files.forEach((file) => formData.append('files', file));
 
       batchError.textContent = '';
@@ -149,6 +165,9 @@
       statusCell.id = `status-${task.task_id}`;
       statusCell.textContent = statusLabels[task.status] || task.status;
 
+      const ruleCell = document.createElement('td');
+      ruleCell.textContent = task.rule_set || ruleSelect.value;
+
       const errorCell = document.createElement('td');
       errorCell.id = `error-${task.task_id}`;
       errorCell.className = 'error';
@@ -162,9 +181,29 @@
       link.hidden = true;
       reportCell.appendChild(link);
 
-      tr.append(fileCell, idCell, statusCell, errorCell, reportCell);
+      tr.append(fileCell, idCell, statusCell, ruleCell, errorCell, reportCell);
       taskBody.appendChild(tr);
     }
+
+    async function loadRules() {
+      try {
+        const response = await fetch('/rules');
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const body = await response.json();
+        body.rules.forEach((rule) => {
+          const option = document.createElement('option');
+          option.value = rule.name;
+          option.textContent = `${rule.name} · ${rule.hash}`;
+          ruleSelect.appendChild(option);
+        });
+      } catch (error) {
+        batchError.textContent = `规则列表加载失败: ${error.message}`;
+      }
+    }
+
+    loadRules();
 
     async function pollTask(taskId) {
       try {

@@ -42,6 +42,12 @@ RULES_DIR = BASE_DIR / 'rules'
 RULES_DIR.mkdir(exist_ok=True)
 
 
+def compute_rule_hash(path: Path) -> str:
+    # 统一换行，避免同一份规则在 Windows(CRLF) 和 Linux(LF) 上算出不同 hash。
+    content = path.read_bytes().replace(b'\r\n', b'\n')
+    return hashlib.sha256(content).hexdigest()[:12]
+
+
 def load_rule_set(name: str) -> tuple[Config, str]:
     if not name.isidentifier():
         raise HTTPException(status_code=400, detail='invalid rule set name')
@@ -51,8 +57,16 @@ def load_rule_set(name: str) -> tuple[Config, str]:
         raise HTTPException(status_code=400, detail=f'unknown rule set: {name}')
 
     cfg = load_config(path)
-    rule_hash = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
-    return cfg, rule_hash
+    return cfg, compute_rule_hash(path)
+
+
+def list_rule_sets() -> list[dict[str, str]]:
+    rules = []
+    for path in sorted(RULES_DIR.glob('*.yaml')):
+        if not path.stem.isidentifier():
+            continue
+        rules.append({'name': path.stem, 'hash': compute_rule_hash(path)})
+    return rules
 
 
 def connect_db() -> sqlite3.Connection:
@@ -168,6 +182,11 @@ def health() -> dict[str, str]:
 @app.get('/', response_class=HTMLResponse)
 def index(request:Request):
     return templates.TemplateResponse(request=request, name='index.html')
+
+
+@app.get('/rules')
+def get_rules() -> dict[str, list[dict[str, str]]]:
+    return {'rules': list_rule_sets()}
 
 
 @app.get('/tasks/{task_id}')
@@ -330,8 +349,8 @@ async def create_tasks_batch(
                 'task_id': task_id,
                 'status': 'queued',
                 'filename': original_name,
+                'rule_set': rule_set,
             }
             for task_id, original_name, _ in rows
         ],
-        'rule_set': rule_set,
     }

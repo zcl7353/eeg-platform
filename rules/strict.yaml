@@ -1,0 +1,10 @@
+# 演示用规则集：阈值比 default 更严格，不代表临床标准。
+preprocess:
+  reference: average
+  l_freq: 0.5
+  h_freq: 30.0
+  resample: null
+
+qc:
+  peak_to_peak_uv: 100.0
+  flat_std_uv: 0.5
