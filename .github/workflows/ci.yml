@@ -41,7 +41,7 @@ jobs:
 
       - name: Start container
         run: |
-          docker run -d --name eeg-ci -p 8000:8000 egg-platform:ci
+          docker run -d --name eeg-ci -p 8000:8000 eeg-platform:ci
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8000/health >/dev/null; then
               break
