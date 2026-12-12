@@ -14,14 +14,14 @@ PUBLIC_EDF = (
 
 
 @pytest.fixture()
-def real_client(tmp_path, monkeypatch):
+def real_client(client_class, tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "DB_PATH", tmp_path / "tasks.db")
     monkeypatch.setattr(app_module, "UPLOAD_DIR", tmp_path / "uploads")
     monkeypatch.setattr(app_module, "REPORTS_DIR", tmp_path / "reports")
     app_module.UPLOAD_DIR.mkdir()
     app_module.REPORTS_DIR.mkdir()
     app_module.init_db()
-    return TestClient(app_module.app)
+    return client_class(app_module.app)
 
 
 @pytest.fixture()

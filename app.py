@@ -5,7 +5,6 @@ from pathlib import Path
 from uuid import uuid4
 from fastapi import (
     FastAPI, 
-    BackgroundTasks,
     File, 
     Form,
     UploadFile, 
@@ -19,8 +18,21 @@ from eegqc.config import Config, load_config
 from eegqc.pipeline import process_one
 from eegqc.report import write_report
 
+from datetime import datetime, timezone
+import threading
+from contextlib import asynccontextmanager
 
-app = FastAPI()
+
+
+# start_worker 和 stop_worker 定义在后面。
+# Python 在 lifespan 真正执行时才查找这两个名字，不会因为定义顺序报错。
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    start_worker()
+    yield
+    stop_worker()
+
+app = FastAPI(lifespan=lifespan)
 
 UPLOAD_DIR = Path('uploads')
 UPLOAD_DIR.mkdir(exist_ok=True)
@@ -30,6 +42,8 @@ MAX_BYTES = 50 * 1024 * 1024
 MAX_FILES = 20
 CHUNK_SIZE = 1024 * 1024 # 流式写入块大小，每次读1MB
 DB_PATH = Path('tasks.db')
+
+MAX_ATTEMPTS = 3
 
 REPORTS_DIR = Path('reports')
 REPORTS_DIR.mkdir(exist_ok=True)
@@ -77,6 +91,7 @@ def connect_db() -> sqlite3.Connection:
 def init_db() -> None:
     conn = connect_db()
     try:
+        # attempts 表示任务已经被领取或执行过几次。
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS tasks (
@@ -87,7 +102,10 @@ def init_db() -> None:
                 error TEXT,
                 result_path TEXT,
                 rule_set TEXT NOT NULL DEFAULT 'default',
-                rule_hash TEXT
+                rule_hash TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                started_at TEXT,
+                finished_at TEXT
             )
             """
         )
@@ -102,9 +120,180 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE tasks ADD COLUMN rule_hash TEXT"
             )
+        if 'attempts' not in columns:
+            conn.execute(
+                'ALTER TABLE tasks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0'
+            )
+        if 'started_at' not in columns:
+            conn.execute(
+                'ALTER TABLE tasks ADD started_at TEXT'
+            )
+        if 'finished_at' not in columns:
+            conn.execute(
+                'ALTER TABLE tasks ADD finished_at TEXT'
+            )
         conn.commit()
     finally:
         conn.close()
+
+
+def recover_interrupted_tasks() -> int:
+    conn = connect_db()
+    try:
+        #这里不增加 attempts。恢复动作只是把上次崩溃时没结束的任务放回队列。
+        #真正的尝试次数应该在 worker 领取任务时加 1。
+        cur = conn.execute(
+            "UPDATE tasks "
+            "SET status = 'queued', "
+            "   error = 'recovered after restart', "
+            "   started_at = NULL, "
+            "   finished_at = NULL "
+            "WHERE status = 'running'"
+        )
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def claim_next_task() -> sqlite3.Row | None:
+    conn = connect_db()
+    try:
+        row = conn.execute(
+            "SELECT id, filename, stored_path, rule_set, attempts "
+            "FROM tasks "
+            "WHERE status = 'queued' "
+            "ORDER BY id "
+            "LIMIT 1"
+        ).fetchone()
+
+        if row is None:
+            return None
+        
+        cur = conn.execute(
+            "UPDATE tasks "
+            "SET status = 'running', "
+            "    attempts = attempts + 1, "
+            "    started_at = ?, "
+            "    finished_at = NuLL, "
+            "    result_path = NULL, "
+            "    error = NULL "
+            "WHERE id = ? AND status = 'queued'",
+            (utc_now(), row['id']),
+        )
+        conn.commit()
+
+        if cur.rowcount == 0:
+            return None
+
+        return row
+    finally:
+        conn.close()
+
+
+def finish_task(
+        task_id:int, 
+        status:str, 
+        error:str | None = None, 
+        result_path:str | None =None
+) -> None:
+    conn = connect_db()
+    try:
+        conn.execute(
+            "UPDATE tasks "
+            "SET status = ?, error = ?, result_path = ?, finished_at = ? "
+            "WHERE id = ?",
+            (status, error, result_path, utc_now(), task_id)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def requeue_task(task_id:int, error:str) -> None:
+    conn = connect_db()
+    try:
+        # requeue_task 不增加 attempts。下一次 claim_next_task 领取时会加 1。
+        conn.execute(
+            "UPDATE tasks "
+            "SET status = 'queued', "
+            "    error = ?, "
+            "    result_path = NULL, "
+            "    started_at = NULL, "
+            "    finished_at = NULL "
+            "WHERE id = ?",
+            (error, task_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def worker_once() -> bool:
+    row = claim_next_task()
+    if row is None:
+        return False
+
+    attempts = row['attempts'] + 1
+    try:
+        report_path = execute_task(
+            row['id'],
+            row['stored_path'],
+            row['filename'],
+            row['rule_set'],
+            )
+    except Exception as exc:
+        error = f'{type(exc).__name__}: {exc}'
+        traceback.print_exc()
+
+        if attempts < MAX_ATTEMPTS:
+            requeue_task(row['id'], error)
+        else:
+            finish_task(row['id'], 'failed', error=error)
+    else:
+        finish_task(row['id'], 'succeeded', result_path=report_path)
+
+    return True
+
+
+
+WORKER_POLL_SECONDS = 1.0
+WORKER_STOP = threading.Event()
+WORKER_THREAD: threading.Thread | None = None
+
+
+def worker_loop() -> None:
+    # worker_loop 捕获 worker_once 之外的异常，避免线程静默退出。
+    while not WORKER_STOP.is_set():
+        try:
+            did_work = worker_once()
+        except Exception:
+            traceback.print_exc()
+            did_work = False
+
+        # 没有任务时等待 1 秒，避免空转占 CPU。
+        if not did_work:
+            WORKER_STOP.wait(WORKER_POLL_SECONDS)
+
+
+def start_worker() -> None:
+    global WORKER_THREAD
+
+    # 防止重复启动
+    if WORKER_THREAD is not None and WORKER_THREAD.is_alive():
+        return
+
+    WORKER_STOP.clear()
+    WORKER_THREAD = threading.Thread(
+        target=worker_loop,
+        name = 'task-worker',
+        daemon=True,  # daemon=True：进程退出时不阻塞。
+    )
+    WORKER_THREAD.start()
 
 
 def update_task(
@@ -122,6 +311,7 @@ def update_task(
         conn.commit()
     finally:
         conn.close()
+
 
 # 流式写入函数
 async def save_upload(
@@ -147,32 +337,32 @@ async def save_upload(
         raise HTTPException(status_code=400, detail=f'{original_name}: empty file')
     return total
 
-def process_task(task_id:int, stored_path:str, original_name:str, rule_set:str) -> None:
-    try:
-        update_task(task_id, 'running')
-        cfg, rule_hash = load_rule_set(rule_set)
 
-        out_dir = REPORTS_DIR / str(task_id)
-        result = process_one(stored_path, cfg, str(out_dir))
+def execute_task(task_id:int, stored_path:str, original_name:str, rule_set:str) -> str:
+    cfg, rule_hash = load_rule_set(rule_set)
 
-        result['file'] = Path(original_name).name
-        result['rule_set'] = rule_set
-        result['rule_hash'] = rule_hash
+    out_dir = REPORTS_DIR / str(task_id)
+    result = process_one(stored_path, cfg, str(out_dir))
 
-        csv_path = Path(result['metrics_csv'])
-        new_csv = out_dir / f'{Path(original_name).stem}_channels.csv'
-        csv_path.rename(new_csv)
-        result['metrics_csv'] = str(new_csv)
+    result['file'] = Path(original_name).name
+    result['rule_set'] = rule_set
+    result['rule_hash'] = rule_hash
 
-        report_path = out_dir / 'report.html'
-        write_report([result], report_path)
-        update_task(task_id, 'succeeded', result_path=str(report_path))
-    except Exception as exc:
-        update_task(task_id, 'failed', error=f'{type(exc).__name__}: {exc}')
-        traceback.print_exc()
+    csv_path = Path(result['metrics_csv'])
+    new_csv = out_dir / f'{Path(original_name).stem}_channels.csv'
+    csv_path.rename(new_csv)
+    result['metrics_csv'] = str(new_csv)
+
+    report_path = out_dir / 'report.html'
+    write_report([result], report_path)
+
+    return str(report_path)
+    
 
 
 init_db()
+recover_interrupted_tasks()
+
 
 @app.get('/health')
 def health() -> dict[str, str]:
@@ -194,7 +384,8 @@ def get_task(task_id: int):
     conn = connect_db()
     try:
         row = conn.execute(
-            'SELECT id, status, filename, error, result_path, rule_set, rule_hash '
+            'SELECT id, status, filename, error, result_path, rule_set, rule_hash,' \
+            'attempts, started_at, finished_at '
             'FROM tasks WHERE id = ?',
             (task_id,),
         ).fetchone()
@@ -211,6 +402,9 @@ def get_task(task_id: int):
         'result_path':row['result_path'],
         'rule_set':row['rule_set'],
         'rule_hash':row['rule_hash'],
+        'attempts':row['attempts'],
+        'started_at':row['started_at'],
+        'finished_at':row['finished_at'],
     }
 
 
@@ -239,7 +433,6 @@ def get_report(task_id:int):
 
 @app.post('/tasks', status_code=201)
 async def create_task(      
-    background_tasks:BackgroundTasks,
     file:UploadFile = File(...),
     rule_set:str = Form('default'), 
     ):
@@ -272,8 +465,6 @@ async def create_task(
     finally:
         conn.close()
 
-    background_tasks.add_task(process_task, task_id, str(dest), original_name, rule_set)
-
     return {
             'task_id': task_id,
             'status': 'queued',
@@ -284,7 +475,6 @@ async def create_task(
 
 @app.post('/tasks/batch', status_code=201)
 async def create_tasks_batch(
-    background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
     rule_set: str = Form('default')
 ):
@@ -340,8 +530,6 @@ async def create_tasks_batch(
     finally:
         conn.close()
 
-    for task_id, original_name, dest in rows:
-        background_tasks.add_task(process_task, task_id, str(dest), original_name, rule_set)
 
     return {
         'tasks': [
