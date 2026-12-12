@@ -15,7 +15,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py .
 COPY eegqc ./eegqc
 COPY templates ./templates
-COPY rules ./ rules
+COPY rules ./rules
 
 RUN mkdir -p uploads reports
 
