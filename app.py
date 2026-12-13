@@ -570,3 +570,36 @@ async def create_tasks_batch(
             for task_id, original_name, _ in rows
         ],
     }
+
+
+@app.post('/tasks/{task_id}/cancel')
+def cancel_task(task_id: int):
+    conn = connect_db()
+    try:
+        cur = conn.execute(
+            "UPDATE tasks "
+            "SET status = 'cancelled', finished_at = ? "
+            "WHERE id = ? AND status = 'queued'",
+            (utc_now(), task_id),
+        ) # WHERE status = 'queued' 保证取消和 worker 领取之间不会同时成功。
+        conn.commit()
+
+        # 如果 worker 已经先领取，rowcount 是 0
+        if cur.rowcount == 1:
+            return {'task_id': task_id, 'status': 'cancelled'}
+        
+        row = conn.execute(
+            "SELECT status FROM tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if row is None:
+        raise HTTPException(status_code=404, detail='task not found')
+
+    # 409-冲突状态码
+    raise HTTPException(
+        status_code=409,
+        detail=f'task is {row["status"]}'
+    )

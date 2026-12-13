@@ -17,6 +17,7 @@
 - 超时控制：每个任务在子进程中执行，超过 300 秒终止并记录超时。
 - CI：pytest 生成 JUnit XML 和覆盖率 XML，回归检查输出文本报告，三者作为 artifact 上传。
 - Docker：CI 构建镜像并检查 /health、/rules。
+- 任务取消：支持取消排队中的任务；运行中的任务暂不支持取消。
 
 ## 快速开始
 
@@ -82,6 +83,7 @@ pytest.ini                pytest 配置
 任务状态：
 
 ```text
+queued -> cancelled
 queued -> running -> succeeded
                   -> failed
 ```
@@ -187,6 +189,6 @@ docker run --rm -p 8000:8000 eeg-platform
 - 报告只包含单文件汇总，没有通道波形和可视化。
 - 公开 EDF 集成测试在 CI 中跳过，因为原始数据不提交；CI 用合成 EDF 覆盖真实处理链路。
 - 单 worker 串行处理，还没有并发。
-- 还没有任务取消；运行中的任务只能等待完成或超时。
+- 只支持取消 queued 任务，running 任务需要等待完成或超时。
 - 上传仍同步写磁盘，高并发时需要 aiofiles 或线程池。
 - 进程崩溃可能留下未清理的临时文件。

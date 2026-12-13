@@ -221,3 +221,55 @@ def test_batch_cleans_up_when_file_too_large(client, monkeypatch):
 
     assert response.status_code == 413
     assert list(app_module.UPLOAD_DIR.iterdir()) == []
+
+
+def test_cancel_queued_task(client):
+    conn = app_module.connect_db()
+    try:
+        cur = conn.execute(
+            "INSERT INTO tasks "
+            "(status, filename, stored_path, rule_set) "
+            "VALUES ('queued', 'a.edf', 'uploads/a.edf', 'default')"
+        )
+        task_id = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+
+    response = client.post(f'/tasks/{task_id}/cancel')
+
+    assert response.status_code == 200
+    assert response.json()['status'] == 'cancelled'
+
+    row = app_module.connect_db().execute(
+        "SELECT status, finished_at FROM tasks WHERE id = ?",
+        (task_id, ),
+    ).fetchone()
+
+    assert row['status'] == 'cancelled'
+    assert row['finished_at'] is not None
+
+    assert app_module.worker_once() is False
+
+
+def test_cancel_running_task_returns_409(client):
+    conn = app_module.connect_db()
+    try:
+        cur = conn.execute(
+            "INSERT INTO tasks "
+            "(status, filename, stored_path, rule_set) "
+            "VALUES ('running', 'a.edf', 'uploads/a.edf', 'default')"
+        )
+        task_id = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+
+    response = client.post(f'/tasks/{task_id}/cancel')
+
+    assert response.status_code == 409
+
+
+def test_cancel_missing_task_returns_404(client):
+    response = client.post('/tasks/999/cancel')
+    assert response.status_code == 404
