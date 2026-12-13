@@ -21,7 +21,8 @@ from eegqc.report import write_report
 from datetime import datetime, timezone
 import threading
 from contextlib import asynccontextmanager
-
+import subprocess
+import sys
 
 
 # start_worker 和 stop_worker 定义在后面。
@@ -44,6 +45,7 @@ CHUNK_SIZE = 1024 * 1024 # 流式写入块大小，每次读1MB
 DB_PATH = Path('tasks.db')
 
 MAX_ATTEMPTS = 3
+TASK_TIMEOUT_SECONDS = 300
 
 REPORTS_DIR = Path('reports')
 REPORTS_DIR.mkdir(exist_ok=True)
@@ -339,22 +341,48 @@ async def save_upload(
 
 
 def execute_task(task_id:int, stored_path:str, original_name:str, rule_set:str) -> str:
-    cfg, rule_hash = load_rule_set(rule_set)
-
+    _, rule_hash = load_rule_set(rule_set)
+    rule_path = RULES_DIR / f'{rule_set}.yaml'
     out_dir = REPORTS_DIR / str(task_id)
-    result = process_one(stored_path, cfg, str(out_dir))
 
-    result['file'] = Path(original_name).name
-    result['rule_set'] = rule_set
-    result['rule_hash'] = rule_hash
+    cmd = [
+        sys.executable,
+        '-m',
+        'eegqc.task_runner',
+        '--task-id', str(task_id), # 因为subprocess.run的参数要求字符串
+                                   # 所以把task_id从int转为str
+        '--input', stored_path,
+        '--original-name', original_name,
+        '--rule-set', rule_set,
+        '--rule-path', rule_path,
+        '--rule-hash', rule_hash,
+        '--out-dir', str(out_dir)
+    ]
 
-    csv_path = Path(result['metrics_csv'])
-    new_csv = out_dir / f'{Path(original_name).stem}_channels.csv'
-    csv_path.rename(new_csv)
-    result['metrics_csv'] = str(new_csv)
+    try:
+        completed = subprocess.run(
+            cmd,
+            cwd=str(BASE_DIR),
+            capture_output=True,
+            text=True,
+            timeout=TASK_TIMEOUT_SECONDS,
+        )
+    # 子进程运行超过 300 秒（TASK_TIMEOUT_SECONDS）
+    # subprocess.run 杀掉子进程
+    # 抛出 subprocess.TimeoutExpired
+    # 我们的代码把它转成 TimeoutError信息
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(
+            f'task exceeded {TASK_TIMEOUT_SECONDS} seconds'
+        ) from exc
+
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip()
+        raise RuntimeError(f'task runner failed: {detail}')
 
     report_path = out_dir / 'report.html'
-    write_report([result], report_path)
+    if not report_path.exists():
+        raise RuntimeError('task runner did not produce report.html')
 
     return str(report_path)
     

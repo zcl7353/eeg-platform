@@ -1,4 +1,6 @@
 import app as app_module
+import subprocess
+import pytest
 
 
 def test_worker_once_processes_one_task(client):
@@ -106,7 +108,7 @@ def test_worker_retries_then_succeeds(client, monkeypatch):
     assert row['attempts'] == 2
 
 
-def test_worker_onece_after_max_attempts(client, monkeypatch):
+def test_worker_fails_after_max_attempts(client, monkeypatch):
     monkeypatch.setattr(app_module, 'MAX_ATTEMPTS', 2)
 
     def always_fail(*args, **kwargs):
@@ -142,3 +144,47 @@ def test_worker_onece_after_max_attempts(client, monkeypatch):
     assert row['status'] == 'failed'
     assert row['attempts'] == 2
     assert row['finished_at'] is not None
+
+
+def test_execute_task_converts_timeout(monkeypatch):
+    def fake_run(*args, **keyargs):
+        raise subprocess.TimeoutExpired(cmd='task_runner', timeout=1)
+
+    monkeypatch.setattr(app_module.subprocess, 'run', fake_run)
+
+    with pytest.raises(TimeoutError):
+        app_module.execute_task(1, 'a.edf', 'a.edf', 'default')
+
+
+def test_worder_retries_on_timeout(client, monkeypatch):
+    def timeout_execute(*args, **kwargs):
+        raise TimeoutError('task exceeded 300 seconds')
+
+    monkeypatch.setattr(app_module, 'execute_task', timeout_execute)
+
+    conn = app_module.connect_db()
+    try:
+        cur = conn.execute(
+            "INSERT INTO tasks "
+            "(status, filename, stored_path, rule_set) "
+            "VALUES ('queued', 'slow.edf', 'uploads/slow.edf', 'default')"
+        )
+        task_id = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert app_module.worker_once() is True
+
+    conn = app_module.connect_db()
+    try:
+        row = conn.execute(
+            "SELECT status, attempts, error FROM tasks WHERE id =?",
+            (task_id, ),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    assert row['status'] == 'queued'
+    assert row['attempts'] == 1
+    assert 'TimeoutError' in row['error']
