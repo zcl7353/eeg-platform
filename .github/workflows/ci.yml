@@ -22,20 +22,37 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements-dev.txt
 
+      # \后面不能有空格
       - name: Run tests with coverage
-        run: >-
-          python -m pytest -q
-          --cov=app --cov=eegqc
-          --cov-report=term-missing
+        run: |
+          mkdir -p reports
+          python -m pytest -q \
+          --cov=app --cov=eegqc \
+          --cov-report=term-missing \
+          --cov-report=xml:reports/coverage.xml \
+          --junitxml=reports/junit.xml \
           --cov-fail-under=80
 
       - name: Check regression baseline
-        run: >-
-          python scripts/check_regression.py
-          test/fixtures/regression.edf
-          --rule default
-          --baseline baselines/regression_default.json
+        run: |
+          mkdir -p reports
+          python scripts/check_regression.py \
+          test/fixtures/regression.edf \
+          --rule default \
+          --baseline baselines/regression_default.json \
+          | tee reports/regression.txt
 
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            reports/junit.xml
+            reports/coverage.xml
+            reports/regression.txt
+          if-no-files-found: warn
+          
       - name: Build Docker image
         run: docker build -t eeg-platform:ci .
 
