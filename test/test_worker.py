@@ -188,3 +188,30 @@ def test_worder_retries_on_timeout(client, monkeypatch):
     assert row['status'] == 'queued'
     assert row['attempts'] == 1
     assert 'TimeoutError' in row['error']
+
+
+def test_execute_task_returns_report(monkeypatch, tmp_path):
+    task_dir = tmp_path / '1'
+    task_dir.mkdir()
+    report = task_dir / 'report.html'
+    report.write_text('<html>ok</html>', encoding='utf-8')
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd,
+            returncode=0,
+            stdout='',
+            stderr='',
+        )
+
+    monkeypatch.setattr(app_module, 'REPORTS_DIR', tmp_path)
+    monkeypatch.setattr(app_module.subprocess, 'run', fake_run)
+
+    result = app_module.execute_task(
+        1,
+        'a.edf',
+        'a.edf',
+        'default',
+    )
+
+    assert result == str(report)
