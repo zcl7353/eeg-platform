@@ -21,8 +21,10 @@ from eegqc.report import write_report
 from datetime import datetime, timezone
 import threading
 from contextlib import asynccontextmanager
-import subprocess
-import sys
+
+import time
+
+from eegqc.runner_client import PersistentRunner
 
 
 # start_worker,stop_worker定义在后面。
@@ -35,6 +37,9 @@ async def lifespan(_: FastAPI):
     stop_worker()
 
 app = FastAPI(lifespan=lifespan)
+
+TASK_RUNNER: PersistentRunner | None = None
+TASK_RUNNER_LOCK = threading.Lock()
 
 UPLOAD_DIR = Path('uploads')
 UPLOAD_DIR.mkdir(exist_ok=True)
@@ -242,6 +247,8 @@ def worker_once() -> bool:
         return False
 
     attempts = row['attempts'] + 1
+    started = time.perf_counter()
+
     try:
         report_path = execute_task(
             row['id'],
@@ -259,6 +266,9 @@ def worker_once() -> bool:
             finish_task(row['id'], 'failed', error=error)
     else:
         finish_task(row['id'], 'succeeded', result_path=report_path)
+    finally:
+        elapsed = time.perf_counter() - started
+        print(f'task_id={row['id']} elapsed={elapsed:.3f}s')
 
     return True
 
@@ -310,6 +320,55 @@ def stop_worker() -> None:
     if WORKER_THREAD is not None:
         WORKER_THREAD.join(timeout=5)
 
+    close_task_runner()
+
+
+def get_task_runner() -> PersistentRunner:
+    global TASK_RUNNER
+
+    with TASK_RUNNER_LOCK:
+        if TASK_RUNNER is None:
+            TASK_RUNNER = PersistentRunner()
+        return TASK_RUNNER
+
+
+def close_task_runner() -> None:
+    global TASK_RUNNER
+
+    with TASK_RUNNER_LOCK:
+        runner = TASK_RUNNER
+        TASK_RUNNER = None
+
+        if runner is not None:
+            runner.close()
+
+
+def execute_task(task_id:int, stored_path:str, original_name:str, rule_set:str) -> str:
+    """
+    调用子进程执行任务并返回报告地址
+    """
+    _, rule_hash = load_rule_set(rule_set)
+    rule_path = RULES_DIR / f'{rule_set}.yaml'
+    out_dir = REPORTS_DIR / str(task_id)
+
+    request = {
+        'task_id': task_id,
+        'stored_path': stored_path,
+        'original_name': original_name,
+        'rule_set': rule_set,
+        'rule_hash': rule_hash,
+        'rule_path': str(rule_path), # PersistentRunner.run里写报告的json.dumps不认识Path，所以转成str
+        'out_dir': str(out_dir),
+    }
+
+    response = get_task_runner().run(request, timeout=TASK_TIMEOUT_SECONDS)
+
+    report_path = Path(response['report_path'])
+    if not report_path.exists():
+        raise RuntimeError('task runner did not produce report.html')
+
+    return str(report_path)
+
 
 def update_task(
         task_id:int, 
@@ -351,54 +410,6 @@ async def save_upload(
     if total == 0:
         raise HTTPException(status_code=400, detail=f'{original_name}: empty file')
     return total
-
-
-def execute_task(task_id:int, stored_path:str, original_name:str, rule_set:str) -> str:
-    _, rule_hash = load_rule_set(rule_set)
-    rule_path = RULES_DIR / f'{rule_set}.yaml'
-    out_dir = REPORTS_DIR / str(task_id)
-
-    cmd = [
-        sys.executable,
-        '-m',
-        'eegqc.task_runner',
-        '--task-id', str(task_id), # 因为subprocess.run的参数要求字符串
-                                   # 所以把task_id从int转为str
-        '--input', stored_path,
-        '--original-name', original_name,
-        '--rule-set', rule_set,
-        '--rule-path', rule_path,
-        '--rule-hash', rule_hash,
-        '--out-dir', str(out_dir)
-    ]
-
-    try:
-        completed = subprocess.run(
-            cmd,
-            cwd=str(BASE_DIR),
-            capture_output=True,
-            text=True,
-            timeout=TASK_TIMEOUT_SECONDS,
-        )
-    # 子进程运行超过 300 秒（TASK_TIMEOUT_SECONDS）
-    # subprocess.run 杀掉子进程
-    # 抛出 subprocess.TimeoutExpired
-    # 我们的代码把它转成 TimeoutError信息
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError(
-            f'task exceeded {TASK_TIMEOUT_SECONDS} seconds'
-        ) from exc
-
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        raise RuntimeError(f'task runner failed: {detail}')
-
-    report_path = out_dir / 'report.html'
-    if not report_path.exists():
-        raise RuntimeError('task runner did not produce report.html')
-
-    return str(report_path)
-    
 
 
 

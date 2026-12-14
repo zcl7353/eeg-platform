@@ -147,10 +147,11 @@ def test_worker_fails_after_max_attempts(client, monkeypatch):
 
 
 def test_execute_task_converts_timeout(monkeypatch):
-    def fake_run(*args, **keyargs):
-        raise subprocess.TimeoutExpired(cmd='task_runner', timeout=1)
+    class FakeRunner:
+        def run(*args, **keyargs):
+            raise TimeoutError('task exceeded 300s')
 
-    monkeypatch.setattr(app_module.subprocess, 'run', fake_run)
+    monkeypatch.setattr(app_module, 'get_task_runner', lambda: FakeRunner())
 
     with pytest.raises(TimeoutError):
         app_module.execute_task(1, 'a.edf', 'a.edf', 'default')
@@ -196,16 +197,12 @@ def test_execute_task_returns_report(monkeypatch, tmp_path):
     report = task_dir / 'report.html'
     report.write_text('<html>ok</html>', encoding='utf-8')
 
-    def fake_run(cmd, **kwargs):
-        return subprocess.CompletedProcess(
-            cmd,
-            returncode=0,
-            stdout='',
-            stderr='',
-        )
+    class FakeRunner:
+        def run(self, request, timeout):
+            return {'ok': True, 'report_path': str(report)}
 
     monkeypatch.setattr(app_module, 'REPORTS_DIR', tmp_path)
-    monkeypatch.setattr(app_module.subprocess, 'run', fake_run)
+    monkeypatch.setattr(app_module, 'get_task_runner', lambda: FakeRunner())
 
     result = app_module.execute_task(
         1,

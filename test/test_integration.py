@@ -21,7 +21,13 @@ def real_client(client_class, tmp_path, monkeypatch):
     app_module.UPLOAD_DIR.mkdir()
     app_module.REPORTS_DIR.mkdir()
     app_module.init_db()
-    return client_class(app_module.app)
+    client = client_class(app_module.app)
+
+    try:
+        yield client
+    # 不加清理的话，测试结束后常驻子进程会留在后台。
+    finally:
+        app_module.close_task_runner()
 
 
 @pytest.fixture()
