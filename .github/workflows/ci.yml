@@ -33,7 +33,7 @@ jobs:
           --junitxml=reports/junit.xml \
           --cov-fail-under=80
 
-      - name: Check regression baseline
+      - name: Check normal regression baseline
         shell: bash
         run: |
           set -o pipefail
@@ -42,6 +42,17 @@ jobs:
           test/fixtures/regression.edf \
           --rule default \
           --baseline baselines/regression_default.json \
+          | tee reports/regression.txt
+
+      - name: Check abnormal regression baseline
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p reports
+          python scripts/check_regression.py \
+          test/fixtures/regression_bad.edf \
+          --rule default \
+          --baseline baselines/regression_bad_default.json \
           | tee reports/regression.txt
 
       - name: Upload test reports

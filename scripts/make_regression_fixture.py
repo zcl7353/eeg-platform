@@ -4,7 +4,7 @@ import mne
 import numpy as np
 
 OUT = (Path(__file__).resolve().parents[1] / 'test/fixtures/regression.edf') #parents[1]代表第二级父文件夹
-
+OUT_BAD = (Path(__file__).resolve().parents[1] / 'test/fixtures/regression_bad.edf')
 
 def main() -> None:
     sfreq = 100.0
@@ -18,12 +18,24 @@ def main() -> None:
         ]
     )
 
+    data_bad =  np.vstack(
+        [
+            np.zeros_like(t),
+            200e-6 * np.sin(2 * np.pi * 10 * t),
+            30e-6 * np.sin(2 * np.pi * 12 * t),
+        ]
+    )
+
     info = mne.create_info(['Fz', 'Cz', 'Pz'], sfreq=sfreq, ch_types='eeg')
     raw = mne.io.RawArray(data, info, verbose='ERROR')
+    raw_bad = mne.io.RawArray(data_bad, info, verbose='ERROR')
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     raw.export(OUT, fmt='edf', verbose='ERROR')
+    raw_bad.export(OUT_BAD, fmt='edf', verbose='ERROR')
+
     print(f"wrote {OUT} ({OUT.stat().st_size} byetes)")
+    print(f"wrote {OUT_BAD} ({OUT_BAD.stat().st_size} byetes)")
 
 if __name__ == '__main__':
     main()
