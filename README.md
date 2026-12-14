@@ -12,12 +12,13 @@
 - 网页入口：一次选择多个文件，逐任务轮询状态、打开报告。
 - 规则集：内置 `default` 和 `strict` 两套 YAML 规则，任务记录规则名和内容 hash；`/rules` 返回可选规则，网页上传时可以选择。
 - 回归基线：固定合成 EDF、规则 hash 和通道指标保存在 `baselines/`，CI 比较当前处理结果与基线，报告数值漂移、标签变化和规则变更。回归样本包含一个正常 EDF 和一个至少一个通道峰峰值超限的 EDF，分别保存 baseline。
-- 测试：64 个 pytest 用例，覆盖率 86%；覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、真实 EDF 处理链路、规则集、回归容差、通道缺失、NaN 和超阈值固定样本。
+- 测试：65 个 pytest 用例，总覆盖率 85%，其中 `app.py` 覆盖率 91%。覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、真实 EDF 处理链路、规则集、回归容差、通道缺失、NaN 和超阈值固定样本。
 - 任务执行：SQLite 队列 + 单 worker 线程；启动时恢复 running 任务，失败按次数重试。
 - 超时控制：每个任务在子进程中执行，超过 300 秒终止并记录超时。
 - CI：pytest 生成 JUnit XML 和覆盖率 XML，回归检查输出文本报告，三者作为 artifact 上传。
 - Docker：CI 构建镜像并检查 /health、/rules。
 - 任务取消：支持取消排队中的任务；运行中的任务暂不支持取消。
+- 任务执行：单 worker 线程 + 常驻子进程，复用 MNE/SciPy 导入；子进程异常或超时后自动重启。
 
 ## 快速开始
 
@@ -133,6 +134,7 @@ python -m pytest -q -m "not integration"
 ```powershell
 python -m pytest --cov=app --cov=eegqc --cov-report=term-missing
 ```
+- 性能测试记录见 `docs/performance.md`。
 
 测试分两层：
 
@@ -192,3 +194,4 @@ docker run --rm -p 8000:8000 eeg-platform
 - 只支持取消 queued 任务，running 任务需要等待完成或超时。
 - 上传仍同步写磁盘，高并发时需要 aiofiles 或线程池。
 - 进程崩溃可能留下未清理的临时文件。
+- 常驻子进程目前只在单 worker 下使用，连续处理和长时间运行的内存变化还需要观察。
