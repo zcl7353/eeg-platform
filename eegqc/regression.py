@@ -90,6 +90,9 @@ def compare_baseline(
         candidate:dict[str, Any],
         tolerance:dict[str, tuple[float, float]] | None = None,
 ) -> list[str]:
+    """
+    比较回归测试baseline和candidate的结果差异，返回具体差异说明
+    """
     tolerance = tolerance or DEFAULT_TOLERANCE
     issues: list[str] = []
 
