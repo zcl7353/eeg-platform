@@ -9,10 +9,11 @@
 - 通道数：64
 - 记录长度：61 秒
 - 规则集：default
+- 执行方式：单 worker，单机串行处理
 
-## 优化前
+## 优化前：每个任务新建子进程
 
-每个任务使用 `subprocess.run` 启动新的 Python 子进程。
+每个任务通过 `subprocess.run` 启动新的 Python 子进程，任务结束后子进程退出。
 
 | 指标 | worker_once 耗时 |
 |---|---:|
@@ -24,14 +25,16 @@
 | 项目 | 中位数 |
 |---|---:|
 | 子进程总耗时 | 1.068 s |
-| import eegqc.tasks 累计耗时 | 0.506 s |
-| 其中 mne 导入 | 0.083 s |
-| 新进程首次 process_one | 0.461 s |
-| 同进程重复 process_one | 0.024 s |
+| `import eegqc.tasks` 累计耗时 | 0.506 s |
+| 其中 `mne` 导入 | 0.083 s |
+| 新进程首次调用 `process_one` | 0.461 s |
+| 同进程重复调用 `process_one` | 0.024 s |
 
-## 优化后
+首次调用 `process_one` 时会加载 `scipy.signal` 等依赖，因此每次新建进程都会重复支付导入和初始化成本。
 
-使用常驻 `worker_server` 子进程，复用 MNE 和 SciPy 导入。
+## 优化后：常驻处理子进程
+
+使用 `eegqc.runner_client.PersistentRunner` 启动一个常驻的 `eegqc.worker_server` 子进程，通过 stdin/stdout 的 JSON Lines 协议发送任务。父进程 worker 线程只负责领取任务、发送请求和更新状态。
 
 | 任务 | 服务端 elapsed |
 |---|---:|
@@ -41,8 +44,37 @@
 | 24 | 0.038 s |
 | 25 | 0.041 s |
 
-预热后 4 个任务：
+预热后的 4 个任务：
 
 ```text
 中位数：0.0405 s
 最大值：0.041 s
+```
+
+首次任务的耗时包含子进程启动、MNE/SciPy 导入和首次处理，受系统缓存影响，本地观察到 1.054 s 和 2.620 s 两种情况。
+
+## 结论
+
+- 首次任务仍需支付进程启动和依赖导入成本。
+- 后续任务复用常驻进程，本机预热后的处理耗时从约 1.08 秒降到约 0.04 秒。
+- 优化收益主要来自复用 MNE 和 SciPy 的导入与初始化，而不是修改质控算法。
+- worker 空闲时每秒轮询一次，客户端看到的端到端时间还包含排队等待，不能把 0.04 秒直接当成 HTTP 请求延迟。
+- 常驻子进程出现异常或超时后，父进程会终止它，并在下一次任务时重新创建。
+
+## 适用范围与限制
+
+该结果只代表本机、单 worker、同一份公开 EDF 连续处理的场景。不同机器、不同 EDF 大小、不同规则集以及并发场景下的结果会不同。
+
+当前没有测量长时间运行后的内存变化，也没有验证多 worker 并发。常驻进程只在单 worker 架构下使用。
+
+## 复现方式
+
+1. 启动服务：
+
+```powershell
+E:\pyproject\eegqc\.venv\Scripts\python.exe -m uvicorn app:app
+```
+
+2. 通过网页或 `/tasks`、`/tasks/batch` 连续提交同一份 `S001R01.edf`。
+3. 查看服务端终端输出的 `task_id=... elapsed=...s`。
+4. 通过 `/tasks/{id}` 的 `started_at` 和 `finished_at` 交叉验证任务处理时间。

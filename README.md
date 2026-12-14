@@ -13,12 +13,11 @@
 - 规则集：内置 `default` 和 `strict` 两套 YAML 规则，任务记录规则名和内容 hash；`/rules` 返回可选规则，网页上传时可以选择。
 - 回归基线：固定合成 EDF、规则 hash 和通道指标保存在 `baselines/`，CI 比较当前处理结果与基线，报告数值漂移、标签变化和规则变更。回归样本包含一个正常 EDF 和一个至少一个通道峰峰值超限的 EDF，分别保存 baseline。
 - 测试：65 个 pytest 用例，总覆盖率 85%，其中 `app.py` 覆盖率 91%。覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、真实 EDF 处理链路、规则集、回归容差、通道缺失、NaN 和超阈值固定样本。
-- 任务执行：SQLite 队列 + 单 worker 线程；启动时恢复 running 任务，失败按次数重试。
-- 超时控制：每个任务在子进程中执行，超过 300 秒终止并记录超时。
+- 任务执行：SQLite 队列 + 单 worker 线程 + 常驻处理子进程；启动时恢复 running 任务，失败按次数重试，复用 MNE/SciPy 导入。
+- 超时控制：子进程超过 300 秒会被终止并记录超时；异常或超时后在下一次任务重新启动。
 - CI：pytest 生成 JUnit XML 和覆盖率 XML，回归检查输出文本报告，三者作为 artifact 上传。
 - Docker：CI 构建镜像并检查 /health、/rules。
 - 任务取消：支持取消排队中的任务；运行中的任务暂不支持取消。
-- 任务执行：单 worker 线程 + 常驻子进程，复用 MNE/SciPy 导入；子进程异常或超时后自动重启。
 
 ## 快速开始
 
@@ -59,7 +58,7 @@ data/raw/                 本地公共数据，不提交
 uploads/                  上传文件，不提交
 reports/                  生成的报告，不提交
 tasks.db                  SQLite 任务库，不提交
-docs/                     数据来源和设计记录
+docs/                     数据来源、缺陷、性能与演示记录
 Dockerfile                容器构建文件
 requirements.txt          运行依赖
 requirements-dev.txt      测试依赖
@@ -68,6 +67,27 @@ pytest.ini                pytest 配置
 ```
 
 `eegqc/` 是从同作者的独立项目 eegqc 复制的核心模块，便于本仓库单独运行。原项目仍保留在本地，后续可改为 pip 依赖或独立仓库。
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    Browser[浏览器] -->|上传文件 / 查询状态| API[FastAPI 应用]
+    API -->|创建 queued 任务| DB[(SQLite tasks)]
+    API -->|返回 HTML 报告| Browser
+
+    Worker[单 worker 线程] -->|条件 UPDATE 领取任务| DB
+    Worker -->|JSON Lines| Runner[PersistentRunner]
+    Runner -->|stdin / stdout| Child[worker_server 子进程]
+    Child -->|MNE / eegqc 处理| Report[CSV 与 HTML 报告]
+    Report -->|写入 reports| FS[(reports 目录)]
+    Worker -->|更新状态与错误| DB
+```
+
+请求处理分成两条路径：
+
+1. 上传请求：校验后缀、大小和规则集，写入 `uploads/`，在 SQLite 创建 `queued` 任务。
+2. 后台执行：worker 线程用条件更新领取任务，通过常驻子进程执行 MNE 处理，最后更新任务状态和报告路径。
 
 ## API
 
@@ -80,6 +100,7 @@ pytest.ini                pytest 配置
 | POST | `/tasks/batch` | 上传多个文件并批量创建任务，返回 201 |
 | GET | `/tasks/{task_id}` | 查询任务状态 |
 | GET | `/tasks/{task_id}/report` | 返回 HTML 报告 |
+| POST | `/tasks/{task_id}/cancel` | 取消排队中的任务 |
 
 任务状态：
 
@@ -134,7 +155,7 @@ python -m pytest -q -m "not integration"
 ```powershell
 python -m pytest --cov=app --cov=eegqc --cov-report=term-missing
 ```
-- 性能测试记录见 `docs/performance.md`。
+性能测试记录见 `docs/performance.md`，缺陷记录见 `docs/defects.md`，演示步骤见 `docs/demo.md`。
 
 测试分两层：
 
@@ -143,7 +164,7 @@ python -m pytest --cov=app --cov=eegqc --cov-report=term-missing
 - 本地存在 `data/raw/eegmmidb/S001/S001R01.edf` 时，额外跑一个公开 EDF 集成测试；CI 没有该文件时自动跳过。
 - 回归检查使用固定的 `test/fixtures/regression.edf` 和 `baselines/regression_default.json`，不依赖公开数据。
 
-本地覆盖率 86%，其中 `app.py` 90%。CI 覆盖率门禁为 80%。
+本地覆盖率 85%，其中 `app.py` 91%。CI 覆盖率门禁为 80%。
 
 回归检查需要和 baseline 相同的数值环境。`requirements.txt` 固定了 MNE、NumPy、Pandas 和 SciPy 版本；升级这些依赖时，要同时评估并重新生成 baseline。
 
@@ -162,8 +183,10 @@ docker run --rm -p 8000:8000 eeg-platform
 
 1. 安装 `libgomp1`。
 2. 安装 `requirements-dev.txt`。
-3. 运行 `pytest --cov=app --cov=eegqc --cov-fail-under=80`。
-4. 运行 `scripts/check_regression.py`，比较当前指标与 `baselines/regression_default.json`。
+3. 运行 `pytest --cov=app --cov=eegqc --cov-fail-under=80`，生成 JUnit 和覆盖率 XML。
+4. 分别检查 `regression.edf` 和 `regression_bad.edf` 的回归 baseline。
+5. 上传测试与回归报告 artifact。
+6. 构建 Docker 镜像，启动容器并检查 `/health`、`/rules`。
 
 ## 数据来源
 
