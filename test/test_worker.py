@@ -215,3 +215,12 @@ def test_execute_task_returns_report(monkeypatch, tmp_path):
     )
 
     assert result == str(report)
+
+
+def test_lifespan_starts_and_stops_worker(client):
+    # 普通写法：client = TestClient(app)只创建客户端，不触发 lifespan。
+    with client:
+        assert app_module.WORKER_THREAD is not None
+        assert app_module.WORKER_THREAD.is_alive()
+
+    assert not app_module.WORKER_THREAD.is_alive()

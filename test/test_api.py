@@ -273,3 +273,25 @@ def test_cancel_running_task_returns_409(client):
 def test_cancel_missing_task_returns_404(client):
     response = client.post('/tasks/999/cancel')
     assert response.status_code == 404
+
+
+def test_invalid_rule_leaves_no_upload_file(client):
+    response = client.post(
+        '/tasks',
+        files={'file': ('a.edf', b'x')},
+        data={'rule_set': 'missing'},
+    )
+
+    assert response.status_code == 400
+    assert list(app_module.UPLOAD_DIR.iterdir()) == []
+
+
+def test_batch_invalid_rule_leaves_no_upload_file(client):
+    response = client.post(
+        '/tasks/batch',
+        files={'files': ('a.edf', b'x')},
+        data={'rule_set': 'missing'},
+    )
+
+    assert response.status_code == 400
+    assert list(app_module.UPLOAD_DIR.iterdir()) == []

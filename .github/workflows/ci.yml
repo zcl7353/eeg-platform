@@ -34,7 +34,9 @@ jobs:
           --cov-fail-under=80
 
       - name: Check regression baseline
+        shell: bash
         run: |
+          set -o pipefail
           mkdir -p reports
           python scripts/check_regression.py \
           test/fixtures/regression.edf \

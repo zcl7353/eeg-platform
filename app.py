@@ -25,11 +25,12 @@ import subprocess
 import sys
 
 
-# start_worker 和 stop_worker 定义在后面。
+# start_worker,stop_worker定义在后面。
 # Python 在 lifespan 真正执行时才查找这两个名字，不会因为定义顺序报错。
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     start_worker()
+
     yield
     stop_worker()
 
@@ -269,7 +270,9 @@ WORKER_THREAD: threading.Thread | None = None
 
 
 def worker_loop() -> None:
-    # worker_loop 捕获 worker_once 之外的异常，避免线程静默退出。
+    """
+    在启动后负责持续处理任务
+    """
     while not WORKER_STOP.is_set():
         try:
             did_work = worker_once()
@@ -283,6 +286,9 @@ def worker_loop() -> None:
 
 
 def start_worker() -> None:
+    """
+    创建并启动线程
+    """
     global WORKER_THREAD
 
     # 防止重复启动
@@ -296,6 +302,13 @@ def start_worker() -> None:
         daemon=True,  # daemon=True：进程退出时不阻塞。
     )
     WORKER_THREAD.start()
+
+
+def stop_worker() -> None:
+    WORKER_STOP.set()
+
+    if WORKER_THREAD is not None:
+        WORKER_THREAD.join(timeout=5)
 
 
 def update_task(
@@ -388,9 +401,6 @@ def execute_task(task_id:int, stored_path:str, original_name:str, rule_set:str) 
     
 
 
-init_db()
-recover_interrupted_tasks()
-
 
 @app.get('/health')
 def health() -> dict[str, str]:
@@ -475,11 +485,13 @@ async def create_task(
         raise HTTPException(status_code=400, detail='empty file')
     if len(content) > MAX_BYTES:
         raise HTTPException(status_code=413, detail='file too large')
+
+    # load_rule_set会校验当前rule_set是否有效，如果在load_rule_set就把content写入文件了这个校验就无效了。
+    _cfg, rule_hash = load_rule_set(rule_set) 
     
     dest = UPLOAD_DIR / f'{uuid4().hex}{suffix}'
     dest.write_bytes(content)
 
-    _cfg, rule_hash = load_rule_set(rule_set)
 
     conn = connect_db()
     try:
@@ -513,8 +525,11 @@ async def create_tasks_batch(
             status_code=400,
             detail=f'too many files, max {MAX_FILES}',
         )
+    
+    # load_rule_set会校验当前rule_set是否有效，如果在load_rule_set就把content写入文件了这个校验就无效了。
+    _cfg, rule_hash = load_rule_set(rule_set)
 
-    #逐个校验文件
+    #逐个校验文件格式并保存文件
     saved:list[tuple[str, Path]] = []
 
     try:
@@ -536,7 +551,6 @@ async def create_tasks_batch(
             dest.unlink(missing_ok=True)
         raise
 
-    _cfg, rule_hash = load_rule_set(rule_set)
 
     conn = connect_db()
     try:
