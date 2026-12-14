@@ -6,13 +6,13 @@
 
 - 文件上传与校验：后缀白名单、空文件、单文件 50 MB 上限，批量最多 20 个，返回 400/413/422。
 - 任务记录：SQLite 保存状态、原始文件名、存储路径、错误信息和报告路径。
-- 状态流转：`queued -> running -> succeeded / failed`。
+- 状态流转：`queued -> cancelled`，以及 `queued -> running -> succeeded / failed`。
 - 质控处理：MNE 读取文件，平均参考、0.5–30 Hz 带通滤波，计算通道峰峰值和标准差，标记异常通道和平坦通道。
 - 报告：每个任务生成通道 CSV 和 HTML 汇总，`/tasks/{id}/report` 返回 HTML。
 - 网页入口：一次选择多个文件，逐任务轮询状态、打开报告。
 - 规则集：内置 `default` 和 `strict` 两套 YAML 规则，任务记录规则名和内容 hash；`/rules` 返回可选规则，网页上传时可以选择。
-- 回归基线：固定合成 EDF、规则 hash 和通道指标保存在 `baselines/`，CI 比较当前处理结果与基线，报告数值漂移、标签变化和规则变更。
-- 测试：37 个 pytest 用例，覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、报告 HTML 转义、真实 EDF 处理链路、采集阶段平坦通道检测、规则集记录和回归比较；非法后缀用 `pytest.mark.parametrize` 做参数化负向测试。
+- 回归基线：固定合成 EDF、规则 hash 和通道指标保存在 `baselines/`，CI 比较当前处理结果与基线，报告数值漂移、标签变化和规则变更。回归样本包含一个正常 EDF 和一个至少一个通道峰峰值超限的 EDF，分别保存 baseline。
+- 测试：64 个 pytest 用例，覆盖率 86%；覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、真实 EDF 处理链路、规则集、回归容差、通道缺失、NaN 和超阈值固定样本。
 - 任务执行：SQLite 队列 + 单 worker 线程；启动时恢复 running 任务，失败按次数重试。
 - 超时控制：每个任务在子进程中执行，超过 300 秒终止并记录超时。
 - CI：pytest 生成 JUnit XML 和覆盖率 XML，回归检查输出文本报告，三者作为 artifact 上传。
@@ -141,7 +141,7 @@ python -m pytest --cov=app --cov=eegqc --cov-report=term-missing
 - 本地存在 `data/raw/eegmmidb/S001/S001R01.edf` 时，额外跑一个公开 EDF 集成测试；CI 没有该文件时自动跳过。
 - 回归检查使用固定的 `test/fixtures/regression.edf` 和 `baselines/regression_default.json`，不依赖公开数据。
 
-本地覆盖率 87%，其中 `app.py` 93%。CI 覆盖率门禁为 80%。
+本地覆盖率 86%，其中 `app.py` 90%。CI 覆盖率门禁为 80%。
 
 回归检查需要和 baseline 相同的数值环境。`requirements.txt` 固定了 MNE、NumPy、Pandas 和 SciPy 版本；升级这些依赖时，要同时评估并重新生成 baseline。
 
