@@ -39,10 +39,10 @@ jobs:
           set -o pipefail
           mkdir -p reports
           python scripts/check_regression.py \
-          test/fixtures/regression.edf \
+          test/fixtures/regression_normal.edf \
           --rule default \
-          --baseline baselines/regression_default.json \
-          | tee reports/regression.txt
+          --baseline baselines/regression_normal_default.json \
+          | tee reports/regression_normal.txt
 
       - name: Check flat-channel regression baseline
         shell: bash
@@ -63,7 +63,7 @@ jobs:
           test/fixtures/regression_bad.edf \
           --rule default \
           --baseline baselines/regression_bad_default.json \
-          | tee reports/regression.txt
+          | tee reports/regression_abnormal.txt
 
       - name: Upload test reports
         if: always()
