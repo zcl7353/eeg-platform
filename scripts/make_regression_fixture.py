@@ -42,12 +42,12 @@ def main() -> None:
     raw_normal = mne.io.RawArray(data_normal,info,verbose='ERROR')
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    raw.export(OUT, fmt='edf', verbose='ERROR')
-    raw_bad.export(OUT_BAD, fmt='edf', verbose='ERROR')
+    raw.export(OUT, fmt='edf', overwrite=True, verbose='ERROR')
+    raw_bad.export(OUT_BAD, fmt='edf', overwrite=True, verbose='ERROR')
     raw_normal.export(OUT_NORMAL, fmt='edf', overwrite=True, verbose='ERROR')
 
-    print(f"wrote {OUT} ({OUT.stat().st_size} byetes)")
-    print(f"wrote {OUT_BAD} ({OUT_BAD.stat().st_size} byetes)")
+    print(f"wrote {OUT} ({OUT.stat().st_size} bytes)")
+    print(f"wrote {OUT_BAD} ({OUT_BAD.stat().st_size} bytes)")
     print(f'wrote {OUT_NORMAL} 'f'({OUT_NORMAL.stat().st_size} bytes)')
 
 if __name__ == '__main__':

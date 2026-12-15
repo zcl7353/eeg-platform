@@ -19,3 +19,6 @@ tasks.db
 
 # 生成的质控报告
 reports/
+
+# 生成的规则快照
+rule_snapshots/

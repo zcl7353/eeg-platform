@@ -14,7 +14,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.templating import Jinja2Templates
 
-from eegqc.config import Config, load_config
+from eegqc.config import Config, load_config_text, load_config
 from eegqc.pipeline import process_one
 from eegqc.report import write_report
 
@@ -34,7 +34,7 @@ async def lifespan(_: FastAPI):
     init_db()
     recover_interrupted_tasks()
     start_worker()
-    
+
     # 用了try finally即使应用运行期间出现异常，关闭时也会执行 stop_worker()。
     try:
         yield
@@ -67,12 +67,73 @@ templates = Jinja2Templates(directory=str(BASE_DIR / 'templates'))
 
 RULES_DIR = BASE_DIR / 'rules'
 RULES_DIR.mkdir(exist_ok=True)
+RULE_SNAPSHOT_DIR = BASE_DIR / 'rule_snapshots'
 
 
 def compute_rule_hash(path: Path) -> str:
     # 统一换行，避免同一份规则在 Windows(CRLF) 和 Linux(LF) 上算出不同 hash。
     content = path.read_bytes().replace(b'\r\n', b'\n')
     return hashlib.sha256(content).hexdigest()[:12]
+
+
+def _rule_file_path(name: str) -> Path:
+    """
+    校验规则名并定位 YAML 文件路径
+    """
+    if not name.isidentifier():
+        raise HTTPException(status_code=400, detail='invalid rule set name')
+
+    path = (RULES_DIR / f'{name}.yaml').resolve()
+    if path.parent != RULES_DIR.resolve() or not path.is_file():
+        raise HTTPException(status_code=400, detail=f'unknown rule set: {name}')
+
+    return path
+
+
+def load_rule_set_with_snapshots(name: str) -> tuple[Config, str]:
+    path = _rule_file_path(name)
+
+    content = path.read_bytes().replace(b'\r\n', b'\n')
+    cfg = load_config_text(content.decode('utf-8'))
+    rule_hash = hashlib.sha256(content).hexdigest()[:12]
+
+    RULE_SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    snapshot_path = RULE_SNAPSHOT_DIR / f'{rule_hash}.yaml'
+
+    if snapshot_path.exists():
+        if compute_rule_hash(snapshot_path) != rule_hash:
+            raise RuntimeError(f'rule snapshot hash mismatch: {rule_hash}')
+    else:
+        temp_path = RULE_SNAPSHOT_DIR / f'.{rule_hash}.{uuid4().hex}.tmp'
+        try:
+            # 先写临时文件，再用 replace() 改成正式文件名。
+            # 这样其他请求或 worker 不会读到写了一半的快照。
+            temp_path.write_bytes(content)
+            temp_path.replace(snapshot_path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    return cfg, rule_hash
+
+
+def resolve_rule_snapshot(rule_hash: str | None) -> Path:
+    """
+    根据输入的hash解析对应的rule快照
+    """
+    if(
+        not rule_hash
+        or len(rule_hash) != 12
+        or any(ch not in '0123456789abcdef' for ch in rule_hash)
+    ):
+        raise RuntimeError('task has no valid rule snapshot hash')
+
+    path = RULE_SNAPSHOT_DIR / f'{rule_hash}.yaml'
+    if not path.is_file():
+        raise RuntimeError(f'rule snapshot not found: {rule_hash}')
+    if compute_rule_hash(path) != rule_hash:
+        raise RuntimeError(f'rule snapshot hash mismatch: {rule_hash}')
+
+    return path
 
 
 def load_rule_set(name: str) -> tuple[Config, str]:
@@ -161,10 +222,23 @@ def recover_interrupted_tasks() -> int:
             "   error = 'recovered after restart', "
             "   started_at = NULL, "
             "   finished_at = NULL "
-            "WHERE status = 'running'"
+            "WHERE status = 'running' AND attempts < ?",
+            (MAX_ATTEMPTS,)
         )
+        requeued = cur.rowcount
+
+        cur = conn.execute(
+            "UPDATE tasks "
+            "SET status = 'failed', "
+            "   error = 'interrupted after max attempts', "
+            "   finished_at = ? "
+            "WHERE status = 'running' AND attempts >= ?",
+            (utc_now(), MAX_ATTEMPTS)
+        )
+        failed = cur.rowcount
+
         conn.commit()
-        return cur.rowcount
+        return requeued + failed
     finally:
         conn.close()
 
@@ -174,10 +248,13 @@ def utc_now() -> str:
 
 
 def claim_next_task() -> sqlite3.Row | None:
+    """
+    领取排队中的任务
+    """
     conn = connect_db()
     try:
         row = conn.execute(
-            "SELECT id, filename, stored_path, rule_set, attempts "
+            "SELECT id, filename, stored_path, rule_set, rule_hash, attempts "
             "FROM tasks "
             "WHERE status = 'queued' "
             "ORDER BY id "
@@ -247,6 +324,9 @@ def requeue_task(task_id:int, error:str) -> None:
 
 
 def worker_once() -> bool:
+    """
+    执行一次领取任务-处理任务-完成任务的流程
+    """
     row = claim_next_task()
     if row is None:
         return False
@@ -260,6 +340,7 @@ def worker_once() -> bool:
             row['stored_path'],
             row['filename'],
             row['rule_set'],
+            row['rule_hash'],
             )
     except Exception as exc:
         error = f'{type(exc).__name__}: {exc}'
@@ -348,12 +429,17 @@ def close_task_runner() -> None:
             runner.close()
 
 
-def execute_task(task_id:int, stored_path:str, original_name:str, rule_set:str) -> str:
+def execute_task(
+        task_id: int, 
+        stored_path: str, 
+        original_name: str, 
+        rule_set: str,
+        rule_hash: str,
+) -> str:
     """
     调用子进程执行任务并返回报告地址
     """
-    _, rule_hash = load_rule_set(rule_set)
-    rule_path = RULES_DIR / f'{rule_set}.yaml'
+    rule_path = resolve_rule_snapshot(rule_hash)
     out_dir = REPORTS_DIR / str(task_id)
 
     request = {
@@ -503,7 +589,7 @@ async def create_task(
         raise HTTPException(status_code=413, detail='file too large')
 
     # load_rule_set会校验当前rule_set是否有效，如果在load_rule_set就把content写入文件了这个校验就无效了。
-    _cfg, rule_hash = load_rule_set(rule_set) 
+    _cfg, rule_hash = load_rule_set_with_snapshots(rule_set) 
     
     dest = UPLOAD_DIR / f'{uuid4().hex}{suffix}'
     dest.write_bytes(content)
@@ -543,7 +629,7 @@ async def create_tasks_batch(
         )
     
     # load_rule_set会校验当前rule_set是否有效，如果在load_rule_set就把content写入文件了这个校验就无效了。
-    _cfg, rule_hash = load_rule_set(rule_set)
+    _cfg, rule_hash = load_rule_set_with_snapshots(rule_set)
 
     #逐个校验文件格式并保存文件
     saved:list[tuple[str, Path]] = []

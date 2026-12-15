@@ -241,10 +241,14 @@ def test_cancel_queued_task(client):
     assert response.status_code == 200
     assert response.json()['status'] == 'cancelled'
 
-    row = app_module.connect_db().execute(
-        "SELECT status, finished_at FROM tasks WHERE id = ?",
-        (task_id, ),
-    ).fetchone()
+    conn = app_module.connect_db()
+    try:
+        row = conn.execute(
+            "SELECT status, finished_at FROM tasks WHERE id = ?",
+            (task_id, ),
+        ).fetchone()
+    finally:
+        conn.close()
 
     assert row['status'] == 'cancelled'
     assert row['finished_at'] is not None

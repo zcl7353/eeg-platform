@@ -10,9 +10,9 @@
 - 质控处理：MNE 读取文件，平均参考、0.5–30 Hz 带通滤波，计算通道峰峰值和标准差，标记异常通道和平坦通道。
 - 报告：每个任务生成通道 CSV 和 HTML 汇总，`/tasks/{id}/report` 返回 HTML。
 - 网页入口：一次选择多个文件，逐任务轮询状态、打开报告。
-- 规则集：内置 `default` 和 `strict` 两套 YAML 规则，任务记录规则名和内容 hash；`/rules` 返回可选规则，网页上传时可以选择。
+- 规则集：内置 `default` 和 `strict` 两套 YAML 规则。创建任务时生成内容寻址快照 `rule_snapshots/<hash>.yaml`，执行、排队和重试始终使用提交时的规则内容。
 - 回归基线：固定三类合成 EDF：全部通道正常、单通道平坦、峰峰值超限；分别保存baseline，CI 独立检查并归档报告。
-- 测试：65 个 pytest 用例，总覆盖率 85%，其中 `app.py` 覆盖率 91%。覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、真实 EDF 处理链路、规则集、回归容差、通道缺失、NaN 和超阈值固定样本。
+- 测试：74 个 pytest 用例，总覆盖率 85%，其中 `app.py` 覆盖率 91%。覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、真实 EDF 处理链路、规则集、回归容差、通道缺失、NaN 、超阈值固定样本、规则快照、中断恢复、尝试次数上限。
 - 任务执行：SQLite 队列 + 单 worker 线程 + 常驻处理子进程；启动时恢复 running 任务，失败按次数重试，复用 MNE/SciPy 导入。
 - 超时控制：子进程超过 300 秒会被终止并记录超时；异常或超时后在下一次任务重新启动。
 - CI：pytest 生成 JUnit XML 和覆盖率 XML，回归检查输出文本报告，三者作为 artifact 上传。
@@ -162,7 +162,7 @@ python -m pytest --cov=app --cov=eegqc --cov-report=term-missing
 - 单元/API 测试使用 `tmp_path` 隔离数据库和文件，用 `monkeypatch` 替换真实处理函数。
 - 集成测试用 MNE 生成一个 3 通道合成 EDF，走真实的 `process_one` 处理链路，断言任务成功、报告可下载、CSV 存在。
 - 本地存在 `data/raw/eegmmidb/S001/S001R01.edf` 时，额外跑一个公开 EDF 集成测试；CI 没有该文件时自动跳过。
-- 回归检查使用固定的 `test/fixtures/regression.edf` 和 `baselines/regression_default.json`，不依赖公开数据。
+- 回归检查使用 `test/fixtures/regression_normal.edf`、`test/fixtures/regression.edf`、`test/fixtures/regression_bad.edf` 和对应 baseline，分别覆盖全部正常、单通道平坦、峰峰值超限，不依赖公开数据。
 
 本地覆盖率 85%，其中 `app.py` 91%。CI 覆盖率门禁为 80%。
 
@@ -175,7 +175,7 @@ docker build -t eeg-platform .
 docker run --rm -p 8000:8000 eeg-platform
 ```
 
-容器内使用 SQLite 和本地目录，重建容器会丢失任务记录和报告。需要保留时，把 `tasks.db`、`uploads/`、`reports/` 挂载到宿主机。
+容器内使用 SQLite 和本地目录，重建容器会丢失任务记录和报告。需要保留时，把 `tasks.db`、`uploads/`、`reports/`、`rule_snapshots/` 挂载到宿主机。
 
 ## CI
 
@@ -184,7 +184,7 @@ docker run --rm -p 8000:8000 eeg-platform
 1. 安装 `libgomp1`。
 2. 安装 `requirements-dev.txt`。
 3. 运行 `pytest --cov=app --cov=eegqc --cov-fail-under=80`，生成 JUnit 和覆盖率 XML。
-4. 分别检查 `regression.edf` 和 `regression_bad.edf` 的回归 baseline。
+4. 分别检查正常、平坦通道、超阈值三个回归样本的 baseline，输出三个独立报告。
 5. 上传测试与回归报告 artifact。
 6. 构建 Docker 镜像，启动容器并检查 `/health`、`/rules`。
 
@@ -205,16 +205,15 @@ docker run --rm -p 8000:8000 eeg-platform
 - 报告用 Jinja2 `autoescape=True` 渲染，防止文件名中的 HTML 注入。
 - SQLite 适合单机；多用户、多实例部署时换 PostgreSQL。
 - QC 默认阈值 150 µV / 0.5 µV 是示例值，实际研究需要按数据调整；`strict` 规则集只用于演示规则选择，不代表临床标准。
+- 上传时保存规则快照，任务执行和重试通过 `rule_hash` 定位快照；规则文件后续修改或删除不影响已经创建的任务。
 
 ## 已知限制
 
 - 没有用户认证和权限控制。
 - 上传按 1 MB 分块写入，内存占用受块大小限制；同步写磁盘会短暂阻塞事件循环，高并发时需要 `aiofiles` 或线程池。
-- 进程在半批上传或处理中崩溃时，可能留下未清理的文件，后续加启动清理。
+- 进程崩溃可能留下未清理的临时文件。
 - 报告只包含单文件汇总，没有通道波形和可视化。
 - 公开 EDF 集成测试在 CI 中跳过，因为原始数据不提交；CI 用合成 EDF 覆盖真实处理链路。
 - 单 worker 串行处理，还没有并发。
 - 只支持取消 queued 任务，running 任务需要等待完成或超时。
-- 上传仍同步写磁盘，高并发时需要 aiofiles 或线程池。
-- 进程崩溃可能留下未清理的临时文件。
 - 常驻子进程目前只在单 worker 下使用，连续处理和长时间运行的内存变化还需要观察。

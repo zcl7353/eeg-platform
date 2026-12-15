@@ -226,7 +226,7 @@
           reportLink.hidden = false;
           return;
         }
-        if (task.status === 'failed') {
+        if (task.status === 'failed' || task.status === 'cancelled') {
           return;
         }
         setTimeout(() => pollTask(taskId), 1000);

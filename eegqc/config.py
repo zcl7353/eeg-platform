@@ -34,15 +34,12 @@ class Config:
     qc: QCConfig = field(default_factory=QCConfig)
 
 
-def load_config(path: str | Path) -> Config:
-    """读取 YAML，返回 Config 对象。
-
-    缺失的字段使用 dataclass 里的默认值，所以配置文件可以只写要改的项。
+def load_config_text(text: str) -> Config:
+    """解析 YAML文本，返回 Config 对象。
     """
-    text = Path(path).read_text(encoding="utf-8")
     data: dict[str, Any] = yaml.safe_load(text) or {}
 
-    unknown = set(data) - {"preprocess", "qc"}
+    unknown = set(data) - {'preprocess', 'qc'} 
     if unknown:
         raise ValueError(f"配置文件中有未知字段: {sorted(unknown)}")
 
@@ -50,3 +47,8 @@ def load_config(path: str | Path) -> Config:
         preprocess=PreprocessConfig(**data.get("preprocess", {})),
         qc=QCConfig(**data.get("qc", {})),
     )
+
+
+def load_config(path: str | Path) -> Config:
+    text = Path(path).read_text(encoding="utf-8")
+    return load_config_text(text)

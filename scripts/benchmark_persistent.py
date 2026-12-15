@@ -41,14 +41,14 @@ def main() -> None:
     if args.runs < 1:
         raise SystemExit('--runs must be at least 1')
     
-    _, rule_hash = load_rule_set('default')
-    rule_path = RULES_DIR / 'default.yaml'
+    _, rule_hash = load_rule_set(args.rule)
+    rule_path = RULES_DIR / f'{args.rule}.yaml'
 
     runner = PersistentRunner()
     timings: list[float] = []
 
     try:
-        for index in range(5):
+        for index in range(args.runs):
             out_dir = REPORTS_DIR / f'persistent-bench-{index}'
             out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -56,7 +56,7 @@ def main() -> None:
                 'task_id': index + 1,
                 'stored_path': str(input_path),
                 'original_name': input_path.name,
-                'rule_set': 'default',
+                'rule_set': args.rule,
                 'rule_hash': rule_hash,
                 'rule_path': str(rule_path),
                 'out_dir': str(out_dir),

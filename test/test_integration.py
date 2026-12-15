@@ -18,6 +18,7 @@ def real_client(client_class, tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "DB_PATH", tmp_path / "tasks.db")
     monkeypatch.setattr(app_module, "UPLOAD_DIR", tmp_path / "uploads")
     monkeypatch.setattr(app_module, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(app_module, 'RULE_SNAPSHOT_DIR', tmp_path / 'rule_snapshots')
     app_module.UPLOAD_DIR.mkdir()
     app_module.REPORTS_DIR.mkdir()
     app_module.init_db()

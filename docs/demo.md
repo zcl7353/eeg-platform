@@ -30,7 +30,7 @@ curl.exe -X POST http://127.0.0.1:8000/tasks `
 curl.exe http://127.0.0.1:8000/rules
 ```
 
-返回 `default` 和 `strict` 及其规则 hash。任务记录会保存本次使用的规则名和 hash。
+返回 `default` 和 `strict` 及其规则 hash。创建任务时会保存规则快照，后续执行和重试使用该快照。
 
 ## 4. 演示任务取消
 
@@ -46,9 +46,9 @@ curl.exe -X POST http://127.0.0.1:8000/tasks/1/cancel
 
 ```powershell
 E:\pyproject\eegqc\.venv\Scripts\python.exe scripts/check_regression.py `
-  test/fixtures/regression.edf `
+  test/fixtures/regression_normal.edf `
   --rule default `
-  --baseline baselines/regression_default.json
+  --baseline baselines/regression_normal_default.json
 ```
 
 预期输出：
@@ -57,7 +57,7 @@ E:\pyproject\eegqc\.venv\Scripts\python.exe scripts/check_regression.py `
 PASS: no metric changes
 ```
 
-再检查超阈值样本：
+超阈值样本：
 
 ```powershell
 E:\pyproject\eegqc\.venv\Scripts\python.exe scripts/check_regression.py `
@@ -66,18 +66,28 @@ E:\pyproject\eegqc\.venv\Scripts\python.exe scripts/check_regression.py `
   --baseline baselines/regression_bad_default.json
 ```
 
+平坦通道样本
+
+```powershell
+E:\pyproject\eegqc\.venv\Scripts\python.exe scripts/check_regression.py `
+  test/fixtures/regression.edf `
+  --rule default `
+  --baseline baselines/regression_default.json
+```
+
 ## 6. 演示 CI
 
 打开 GitHub Actions 页面，展示：
 
 - pytest 与覆盖率门禁
-- 两个回归 baseline 检查
+- 三个回归 baseline 检查（正常、平坦通道、超阈值）
 - JUnit、覆盖率和回归报告 artifact
 - Docker 镜像构建与 `/health`、`/rules` 冒烟检查
 
 ## 7. 面试时重点解释
 
 - 上传接口只创建 `queued` 任务，worker 用条件 `UPDATE` 防止重复领取。
+- 上传时按规则内容哈希保存快照，执行和重试只读取快照，避免排队期间规则被修改导致记录哈希和实际规则不一致。
 - 任务在常驻子进程中执行，超时或崩溃后下一次任务重启子进程。
 - 回归检查比较文件 hash、规则 hash、通道指标和标签。
 - 正常运行结果和错误状态都写入 SQLite，支持查询和恢复。
