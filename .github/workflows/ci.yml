@@ -44,6 +44,16 @@ jobs:
           --baseline baselines/regression_default.json \
           | tee reports/regression.txt
 
+      - name: Check flat-channel regression baseline
+        shell: bash
+        run: |
+          set -o pipefail
+          python scripts/check_regression.py \
+            test/fixtures/regression.edf \
+            --rule default \
+            --baseline baselines/regression_default.json \
+            | tee reports/regression_flat.txt
+
       - name: Check abnormal regression baseline
         shell: bash
         run: |
@@ -63,7 +73,9 @@ jobs:
           path: |
             reports/junit.xml
             reports/coverage.xml
-            reports/regression.txt
+            reports/regression_normal.txt
+            reports/regression_flat.txt
+            reports/regression_abnormal.txt
           if-no-files-found: warn
           
       - name: Build Docker image

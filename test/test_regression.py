@@ -121,3 +121,39 @@ def test_rule_hash_change_is_reported():
     )
 
     assert any('rule hash changed' in issue for issue in issues)
+
+
+def test_normal_fixture_has_no_bad_or_flat_channels():
+    path = (
+        Path(__file__).resolve().parents[1]
+        / 'baselines'
+        / 'regression_normal_default.json'
+    )
+    baseline = json.loads(path.read_text(encoding='utf-8'))
+
+    assert all(
+        not channel['bad_ptp']
+        for channel in baseline['channels']
+    )
+    assert all(
+        not channel['flat_raw']
+        for channel in baseline['channels']
+    )
+
+
+def test_mixed_fixture_has_flat_channel():
+    path = (
+        Path(__file__).resolve().parents[1]
+        / 'baselines'
+        / 'regression_default.json'
+    )
+    baseline = json.loads(path.read_text(encoding='utf-8'))
+
+    assert any(
+        channel['flat_raw']
+        for channel in baseline['channels']
+    )
+    assert all(
+        not channel['bad_ptp']
+        for channel in baseline['channels']
+    )

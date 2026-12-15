@@ -31,10 +31,15 @@ from eegqc.runner_client import PersistentRunner
 # Python 在 lifespan 真正执行时才查找这两个名字，不会因为定义顺序报错。
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    init_db()
+    recover_interrupted_tasks()
     start_worker()
-
-    yield
-    stop_worker()
+    
+    # 用了try finally即使应用运行期间出现异常，关闭时也会执行 stop_worker()。
+    try:
+        yield
+    finally:
+        stop_worker()
 
 app = FastAPI(lifespan=lifespan)
 

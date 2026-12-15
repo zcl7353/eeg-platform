@@ -11,7 +11,7 @@
 - 报告：每个任务生成通道 CSV 和 HTML 汇总，`/tasks/{id}/report` 返回 HTML。
 - 网页入口：一次选择多个文件，逐任务轮询状态、打开报告。
 - 规则集：内置 `default` 和 `strict` 两套 YAML 规则，任务记录规则名和内容 hash；`/rules` 返回可选规则，网页上传时可以选择。
-- 回归基线：固定合成 EDF、规则 hash 和通道指标保存在 `baselines/`，CI 比较当前处理结果与基线，报告数值漂移、标签变化和规则变更。回归样本包含一个正常 EDF 和一个至少一个通道峰峰值超限的 EDF，分别保存 baseline。
+- 回归基线：固定三类合成 EDF：全部通道正常、单通道平坦、峰峰值超限；分别保存baseline，CI 独立检查并归档报告。
 - 测试：65 个 pytest 用例，总覆盖率 85%，其中 `app.py` 覆盖率 91%。覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、真实 EDF 处理链路、规则集、回归容差、通道缺失、NaN 和超阈值固定样本。
 - 任务执行：SQLite 队列 + 单 worker 线程 + 常驻处理子进程；启动时恢复 running 任务，失败按次数重试，复用 MNE/SciPy 导入。
 - 超时控制：子进程超过 300 秒会被终止并记录超时；异常或超时后在下一次任务重新启动。
@@ -155,7 +155,7 @@ python -m pytest -q -m "not integration"
 ```powershell
 python -m pytest --cov=app --cov=eegqc --cov-report=term-missing
 ```
-性能测试记录见 `docs/performance.md`，缺陷记录见 `docs/defects.md`，演示步骤见 `docs/demo.md`。
+性能测试记录见 `docs/performance.md`，接口压测记录见 `docs/load_test.md`，缺陷记录见 `docs/defects.md`，演示步骤见 `docs/demo.md`。
 
 测试分两层：
 

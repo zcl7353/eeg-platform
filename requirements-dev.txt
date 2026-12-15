@@ -3,3 +3,4 @@ httpx==0.29.0
 pytest==9.2.0
 pytest-cov>=7.0
 edfio>=0.4
+locust==2.48.0
