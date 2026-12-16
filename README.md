@@ -4,20 +4,20 @@
 
 ## 功能
 
-- 文件上传与校验：后缀白名单、空文件、单文件 50 MB 上限，批量最多 20 个，返回 400/413/422。
-- 任务记录：SQLite 保存状态、原始文件名、存储路径、错误信息和报告路径。
-- 状态流转：`queued -> cancelled`，以及 `queued -> running -> succeeded / failed`。
-- 质控处理：MNE 读取文件，平均参考、0.5–30 Hz 带通滤波，计算通道峰峰值和标准差，标记异常通道和平坦通道。
-- 报告：每个任务生成通道 CSV 和 HTML 汇总，`/tasks/{id}/report` 返回 HTML。
-- 网页入口：一次选择多个文件，逐任务轮询状态、打开报告。
-- 规则集：内置 `default` 和 `strict` 两套 YAML 规则。创建任务时生成内容寻址快照 `rule_snapshots/<hash>.yaml`，执行、排队和重试始终使用提交时的规则内容。
-- 回归基线：固定三类合成 EDF：全部通道正常、单通道平坦、峰峰值超限；分别保存baseline，CI 独立检查并归档报告。
-- 测试：80 个 pytest 用例，总覆盖率 85%，其中 `app.py` 覆盖率 92%。覆盖上传校验、批量上传、流式写入清理、任务查询、报告接口、真实 EDF 处理链路、规则集、回归容差、通道缺失、NaN 、超阈值固定样本、规则快照、中断恢复、尝试次数上限。
-- 任务执行：SQLite 队列 + 单 worker 线程 + 常驻处理子进程；启动时恢复 running 任务，失败按次数重试，复用 MNE/SciPy 导入。
-- 超时控制：子进程超过 300 秒会被终止并记录超时；异常或超时后在下一次任务重新启动。
-- CI：pytest 生成 JUnit XML 和覆盖率 XML，回归检查输出文本报告，三者作为 artifact 上传。
-- Docker：CI 构建镜像并检查 /health、/rules。
-- 任务取消：支持取消排队中的任务；运行中的任务暂不支持取消。
+- **文件上传与校验** 后缀白名单、空文件、单文件 50 MB 上限，批量最多 20 个，返回 400/413/422。
+- **任务记录** SQLite 保存状态、原始文件名、存储路径、错误信息和报告路径。
+- **状态流转** `queued -> cancelled`，以及 `queued -> running -> succeeded / failed`。
+- **质控处理** 使用 MNE 读取信号，计算原始通道标准差以识别平坦通道，再做平均参考和 0.5–30 Hz 带通滤波，检测峰峰值超限。输入含 NaN 或无穷值时终止处理。平均参考要求至少有两个未标记为坏道的 EEG 通道。
+- **报告** 每个任务生成通道 CSV 和 HTML 汇总，`/tasks/{id}/report` 返回 HTML。
+- **网页入口** 一次选择多个文件，逐任务轮询状态、打开报告。
+- **规则集** 内置 `default` 和 `strict` 两套 YAML 规则。创建任务时生成内容寻址快照 `rule_snapshots/<hash>.yaml`，执行、排队和重试始终使用提交时的规则内容。
+- **回归测试** 为正常、单通道平坦、峰峰值超限三类合成 EDF 分别保存基线。校验文件和规则的哈希值后，逐通道比对指标及异常判定。CI 分别执行三组检查并归档报告。
+- **本地测试** 86 个 pytest 用例全部通过，总覆盖率 **85.42%**，其中 `app.py` 覆盖率约 92%。[测试说明](#测试)列出了复现命令和 CI 跳过公开数据用例的条件。
+- **任务执行** 单个 worker 线程从 SQLite 队列领取任务，常驻子进程复用 MNE 和 SciPy。服务启动时恢复中断任务。写入任务状态时遇到 SQLite 锁冲突，worker 仅重试状态写入，避免重复计算。
+- **超时控制** 单次处理超过 300 秒时终止子进程，下次执行任务时重新启动。每个任务最多执行 3 次。
+- **CI** GitHub Actions 归档 JUnit XML、覆盖率 XML 和三份回归报告。
+- **Docker** CI 构建镜像并启动容器，检查 `/health` 和 `/rules`。
+- **任务取消** 支持取消排队中的任务；运行中的任务暂不支持取消。
 
 ## 快速开始
 
@@ -153,18 +153,21 @@ python -m pytest -q -m "not integration"
 覆盖率：
 
 ```powershell
-python -m pytest --cov=app --cov=eegqc --cov-report=term-missing
+python -m pytest -q --cov=app --cov=eegqc --cov-report=term-missing --cov-fail-under=80
 ```
-性能测试记录见 `docs/performance.md`，接口压测记录见 `docs/load_test.md`，缺陷记录见 `docs/defects.md`，演示步骤见 `docs/demo.md`。
 
-测试分两层：
+相关记录见[处理耗时对比](docs/performance.md)、[接口压测](docs/load_test.md)、[缺陷记录](docs/defects.md)和[演示步骤](docs/demo.md)。
 
-- 单元/API 测试使用 `tmp_path` 隔离数据库和文件，用 `monkeypatch` 替换真实处理函数。
-- 集成测试用 MNE 生成一个 3 通道合成 EDF，走真实的 `process_one` 处理链路，断言任务成功、报告可下载、CSV 存在。
-- 本地存在 `data/raw/eegmmidb/S001/S001R01.edf` 时，额外跑一个公开 EDF 集成测试；CI 没有该文件时自动跳过。
-- 回归检查使用 `test/fixtures/regression_normal.edf`、`test/fixtures/regression.edf`、`test/fixtures/regression_bad.edf` 和对应 baseline，分别覆盖全部正常、单通道平坦、峰峰值超限，不依赖公开数据。
+本地使用 Windows 和 Python 3.13.5，测试数据包含公开样本 `data/raw/eegmmidb/S001/S001R01.edf`。仓库不附带该文件，缺少它时 pytest 自动跳过 1 个集成测试。GitHub Actions 使用 Python 3.12，要求总覆盖率至少达到 80%。
 
-本地覆盖率 85%，其中 `app.py` 91%。CI 覆盖率门禁为 80%。
+| 测试范围 | 关键检查 |
+| --- | --- |
+| 单元与接口 | 验证分块上传、任务查询、规则快照、报告访问、中断恢复和重试上限。 |
+| 故障注入 | 用 SQLite 触发器让批量上传的第二条记录插入失败，检查事务回滚和文件清理。模拟数据库锁冲突，验证状态写入尝试两次时任务只执行一次。 |
+| 信号处理 | 检查平均参考所需的 EEG 通道数。用合成 FIF 注入 NaN、正无穷和负无穷，验证任务失败且没有生成通道 CSV。 |
+| 端到端处理 | 上传合成 EDF，经真实子进程处理后检查任务状态、HTML 报告和 CSV。存在公开 EDF 样本时额外验证真实数据处理。 |
+
+三组回归检查独立于 pytest，使用 `test/fixtures/` 中的合成 EDF 和 `baselines/` 中的对应基线，无需下载公开样本。
 
 回归检查需要和 baseline 相同的数值环境。`requirements.txt` 固定了 MNE、NumPy、Pandas 和 SciPy 版本；升级这些依赖时，要同时评估并重新生成 baseline。
 
