@@ -5,6 +5,10 @@ import pytest
 
 import app as app_module
 
+from contextlib import closing
+
+
+
 def test_health(client):
     response = client.get('/health')
     assert response.status_code == 200
@@ -24,8 +28,10 @@ def test_create_task_rejects_unsupported_suffix(client, filename):
 
 def test_create_task_rejects_empty_file(client):
     response = client.post('/tasks', files={'file':('empty.edf', b'')})
+
     assert response.status_code == 400
-    assert response.json()['detail'] == 'empty file'
+    assert response.json()['detail'] == 'empty.edf: empty file'
+    assert list(app_module.UPLOAD_DIR.iterdir()) == []
 
 
 def test_create_tasks_requires_file(client):
@@ -34,10 +40,14 @@ def test_create_tasks_requires_file(client):
 
 
 def test_file_too_large(client, monkeypatch):
+    # 设置'CHUNK_SIZE'为2可以测试文件已经写入一部分后发生超限的情况。
+    monkeypatch.setattr(app_module, 'CHUNK_SIZE', 2)
     monkeypatch.setattr(app_module, 'MAX_BYTES', 3)
     response = client.post('/tasks', files={'file':('big.edf', b'1234')})
+
     assert response.status_code == 413
-    assert response.json()['detail'] == 'file too large'
+    assert response.json()['detail'] == 'big.edf: file too large'
+    assert list(app_module.UPLOAD_DIR.iterdir()) == []
 
 
 def test_create_task_saves_file_and_record(client):
@@ -299,3 +309,77 @@ def test_batch_invalid_rule_leaves_no_upload_file(client):
 
     assert response.status_code == 400
     assert list(app_module.UPLOAD_DIR.iterdir()) == []
+
+
+
+UPLOAD_CASES = [
+    pytest.param
+    (
+        '/tasks',
+        [('file', ('b.edf', b'b'))],
+        id='single',
+    ),
+    pytest.param
+    (
+        '/tasks/batch',
+        [
+            ('files', ('a.edf', b'a')),
+            ('files', ('b.edf', b'b')),
+        ],
+        id='batch'
+    ),
+]
+
+@pytest.mark.parametrize('url, files', UPLOAD_CASES)
+def test_upload_connect_fails(client, monkeypatch, url, files):
+    
+    def fail_connect():
+        # 确认文件已经保存到磁盘
+        assert len(list(app_module.UPLOAD_DIR.iterdir())) == len(files)
+        raise sqlite3.OperationalError('db unavailable')
+
+    # 模拟数据库连接失败
+    monkeypatch.setattr(app_module, 'connect_db', fail_connect)
+
+    with pytest.raises(sqlite3.OperationalError, match='db unavailable'):
+        client.post(url, files=files)
+    
+    # 确认上传文件全部被清理
+    assert list(app_module.UPLOAD_DIR.iterdir()) == []
+
+
+@pytest.mark.parametrize('url, files', UPLOAD_CASES)
+def test_upload_insert_fails(client, url, files):
+
+    with closing(app_module.connect_db()) as conn:
+        # 批量上传时先插入 a.edf，再让 b.edf 失败，验证第一条记录也会回滚。
+        # SQLite 触发器要求 BEGIN 和 END 之间的每条 SQL 语句以分号结束
+        conn.execute("""
+            CREATE TRIGGER fail_insert BEFORE INSERT ON tasks
+            WHEN NEW.filename = 'b.edf'
+            BEGIN
+                SELECT RAISE(ABORT, 'insert failed'); 
+            END;
+        """)
+        conn.commit()
+    
+        with pytest.raises(sqlite3.IntegrityError, match='insert failed'):
+            client.post(url, files=files)
+
+        # 确认数据库没有残留任务
+        assert conn.execute(
+            "SELECT COUNT(*) FROM tasks"
+        ).fetchone()[0] == 0
+    
+    # 确认磁盘没有残留文件
+    assert list(app_module.UPLOAD_DIR.iterdir()) == []
+
+
+def test_runtime_paths_are_absolute():
+    assert app_module.UPLOAD_DIR.is_absolute()
+    assert app_module.DB_PATH.is_absolute()
+    assert app_module.REPORTS_DIR.is_absolute()
+
+    assert app_module.UPLOAD_DIR == app_module.BASE_DIR / 'uploads'
+    assert app_module.DB_PATH == app_module.BASE_DIR / 'tasks.db'
+    assert app_module.REPORTS_DIR == app_module.BASE_DIR / 'reports'

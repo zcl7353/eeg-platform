@@ -16,7 +16,7 @@ class PersistentRunner:
     def __init__(self) -> None:
         self._process: subprocess.Popen[str] | None = None
         self._responses: queue.Queue[str] = queue.Queue()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._start()
 
     def _start(self) -> None:
@@ -92,35 +92,42 @@ class PersistentRunner:
                     raise RuntimeError(response.get('error', 'worker task failed'))
 
                 return response
+
         
     def kill(self) -> None:
-        process = self._process
-        # 直接清除原变量， 确保其他代码不会再操作已死亡的进程对象
-        self._process = None
-        # 在 kill 过程中，可能有其他线程同时访问 self._process，赋值给它临时变量更安全
-        if process is not None and process.poll() is None:
-            # 发送信号，强制终止进程
-            process.kill()
-            # 等待退出，回收资源
-            process.wait()
+        # run() 内部的 kill() 通过 RLock 可以正常重入。
+        with self._lock:
+            process = self._process
+            # 直接清除原变量， 确保其他代码不会再操作已死亡的进程对象
+            self._process = None
+            # 在 kill 过程中，可能有其他线程同时访问 self._process，赋值给它临时变量更安全
+            if process is not None and process.poll() is None:
+                # 发送信号，强制终止进程
+                process.kill()
+                # 等待退出，回收资源
+                process.wait()
+
 
     def close(self) -> None:
-        process = self._process
-        self._process = None
-        if process is None:
-            return
+        # run() 正在等待结果时持有锁。
+        # 另一个线程调用 close() 会等待 run() 结束，然后才取得锁并关闭进程。
+        with self._lock:
+            process = self._process
+            self._process = None
+            if process is None:
+                return
 
-        if process.stdin is not None:
+            if process.stdin is not None:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+
             try:
-                process.stdin.close()
-            except OSError:
-                pass
-
-        try:
-            process.wait(timeout=5)
-        # 设定等待时间，超时就强制杀死进程
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+                process.wait(timeout=5)
+            # 设定等待时间，超时就强制杀死进程
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 

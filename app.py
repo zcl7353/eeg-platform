@@ -43,31 +43,32 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
-TASK_RUNNER: PersistentRunner | None = None
-TASK_RUNNER_LOCK = threading.Lock()
+# __file__代表当前文件路径，resolve把路径转为绝对路径，让模板路径不受启动目录影响，测试从其他目录运行也能找到模板。
+BASE_DIR = Path(__file__).resolve().parent
 
-UPLOAD_DIR = Path('uploads')
+UPLOAD_DIR = BASE_DIR / 'uploads'
 UPLOAD_DIR.mkdir(exist_ok=True)
 
 ALLOWED_SUFFIXES = {'.edf', '.set', '.fif', '.bdf'}
 MAX_BYTES = 50 * 1024 * 1024
 MAX_FILES = 20
 CHUNK_SIZE = 1024 * 1024 # 流式写入块大小，每次读1MB
-DB_PATH = Path('tasks.db')
+DB_PATH = BASE_DIR / 'tasks.db'
 
 MAX_ATTEMPTS = 3
 TASK_TIMEOUT_SECONDS = 300
 
-REPORTS_DIR = Path('reports')
+REPORTS_DIR = BASE_DIR / 'reports'
 REPORTS_DIR.mkdir(exist_ok=True)
 
-# __file__代表当前文件路径，resolve把路径转为绝对路径，让模板路径不受启动目录影响，测试从其他目录运行也能找到模板。
-BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / 'templates'))
 
 RULES_DIR = BASE_DIR / 'rules'
 RULES_DIR.mkdir(exist_ok=True)
 RULE_SNAPSHOT_DIR = BASE_DIR / 'rule_snapshots'
+
+TASK_RUNNER: PersistentRunner | None = None
+TASK_RUNNER_LOCK = threading.Lock()
 
 
 def compute_rule_hash(path: Path) -> str:
@@ -383,7 +384,7 @@ def worker_loop() -> None:
 
 def start_worker() -> None:
     """
-    创建并启动线程
+    创建并启动负责处理任务的子线程
     """
     global WORKER_THREAD
 
@@ -403,8 +404,11 @@ def start_worker() -> None:
 def stop_worker() -> None:
     WORKER_STOP.set()
 
-    if WORKER_THREAD is not None:
-        WORKER_THREAD.join(timeout=5)
+    worker = WORKER_THREAD
+    if worker is not None and worker.is_alive():
+        # 不再领取新任务，等待当前任务执行完并退出 worker_loop。
+        # 如果设置了timeout，则在timeout之后自动退出，不管是否有任务正在执行
+        worker.join()
 
     close_task_runner()
 
@@ -425,8 +429,9 @@ def close_task_runner() -> None:
         runner = TASK_RUNNER
         TASK_RUNNER = None
 
-        if runner is not None:
-            runner.close()
+    # 等待lock释放后再关闭实例
+    if runner is not None:
+        runner.close()
 
 
 def execute_task(
@@ -478,15 +483,18 @@ def update_task(
         conn.close()
 
 
-# 流式写入函数
 async def save_upload(
         file:UploadFile,
         dest:Path,
         original_name:str
 ) -> int:
+    """
+    流式写入文件
+    """
     total = 0
 
     with dest.open('wb') as out:
+
         # := 是 Python 的赋值表达式，通常叫 walrus operator。它在同一个表达式里完成两件事：
         # 把右边的值赋给左边的变量。
         # 把这个值作为整个表达式的结果返回。
@@ -495,7 +503,7 @@ async def save_upload(
             if total > MAX_BYTES:
                 raise HTTPException(
                     status_code=413,
-                    detail=f'{original_name}:file too large'
+                    detail=f'{original_name}: file too large'
                 )
             out.write(chunk)
     if total == 0:
@@ -582,30 +590,35 @@ async def create_task(
     if suffix not in ALLOWED_SUFFIXES:
         raise HTTPException(status_code=400, detail='unsupported file type')
     
-    content = await file.read()
-    if not content:
-        raise HTTPException(status_code=400, detail='empty file')
-    if len(content) > MAX_BYTES:
-        raise HTTPException(status_code=413, detail='file too large')
-
     # load_rule_set会校验当前rule_set是否有效，如果在load_rule_set就把content写入文件了这个校验就无效了。
     _cfg, rule_hash = load_rule_set_with_snapshots(rule_set) 
     
     dest = UPLOAD_DIR / f'{uuid4().hex}{suffix}'
-    dest.write_bytes(content)
+    saved = [dest] 
+    conn = None
 
-
-    conn = connect_db()
     try:
+        await save_upload(file, dest, original_name)
+
+        conn = connect_db()
         cur = conn.execute(
-            'INSERT INTO tasks' 
-            '(status, filename, stored_path, rule_set, rule_hash) values (?, ?, ?, ?, ?)',
+            "INSERT INTO tasks "
+            "(status, filename, stored_path, rule_set, rule_hash) "
+            "VALUES (?, ?, ?, ?, ?)",
             ('queued', original_name, str(dest), rule_set, rule_hash),
         )
         conn.commit()
         task_id = cur.lastrowid
+    except Exception:
+        # 如果写入文件的过程出错就回滚数据库事务和清理已保存的文件
+        if conn is not None:
+            conn.rollback()
+        for path in saved:
+            path.unlink(missing_ok=True)
+        raise
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
     return {
             'task_id': task_id,
@@ -632,7 +645,9 @@ async def create_tasks_batch(
     _cfg, rule_hash = load_rule_set_with_snapshots(rule_set)
 
     #逐个校验文件格式并保存文件
-    saved:list[tuple[str, Path]] = []
+    saved: list[tuple[str, Path]] = []
+    rows: list[tuple[int, str, Path]] = []
+    conn = None
 
     try:
         for file in files:
@@ -647,16 +662,8 @@ async def create_tasks_batch(
             dest = UPLOAD_DIR / f'{uuid4().hex}{suffix}'
             saved.append((original_name, dest))
             await save_upload(file, dest, original_name)
-    #如果异常则清除所有文件        
-    except Exception:
-        for _, dest in saved:
-            dest.unlink(missing_ok=True)
-        raise
 
-
-    conn = connect_db()
-    try:
-        rows: list[tuple[int, str, Path]] = []
+        conn = connect_db()
         for original_name, dest in saved:
             cur = conn.execute(
                 'INSERT INTO tasks (status, filename, stored_path, rule_set, rule_hash) '
@@ -665,14 +672,15 @@ async def create_tasks_batch(
             )
             rows.append((cur.lastrowid, original_name, dest))
         conn.commit()
-    #如果异常则清除所有文件
     except Exception:
-        conn.rollback()
+        if conn is not None:
+            conn.rollback()
         for _, dest in saved:
             dest.unlink(missing_ok=True)
         raise
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
     return {
@@ -710,7 +718,7 @@ def cancel_task(task_id: int):
         ).fetchone()
     finally:
         conn.close()
-
+    
     if row is None:
         raise HTTPException(status_code=404, detail='task not found')
 
