@@ -1,4 +1,5 @@
 import hashlib
+from inspect import getargs
 import sqlite3
 import traceback
 from pathlib import Path
@@ -324,6 +325,28 @@ def requeue_task(task_id:int, error:str) -> None:
         conn.close()
 
 
+def retry_state_write(write, task_id, *args, **kwargs):
+    """
+    数据库被锁定时，重试任务状态写入，防止任务一直卡在running无法结束。
+    write是函数参数
+    """
+    while True:
+        try:
+            return write(task_id, *args, **kwargs)
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, 'sqlite_errorcode', None)
+
+            # 只重试数据库锁定相关异常
+            if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+
+            print(f'任务{task_id}状态写入遇到数据库锁，等待重试')
+
+            # 等待0.2秒，如果服务正在关闭则停止重试
+            if WORKER_STOP.wait(0.2):
+                raise
+
+
 def worker_once() -> bool:
     """
     执行一次领取任务-处理任务-完成任务的流程
@@ -347,12 +370,13 @@ def worker_once() -> bool:
         error = f'{type(exc).__name__}: {exc}'
         traceback.print_exc()
 
+        # 有了重试函数碰到数据库临时被其他程序锁定时就会一直尝试保证任务不会被略过
         if attempts < MAX_ATTEMPTS:
-            requeue_task(row['id'], error)
+            retry_state_write(requeue_task, row['id'], error)
         else:
-            finish_task(row['id'], 'failed', error=error)
+            retry_state_write(finish_task, row['id'], 'failed', error=error)
     else:
-        finish_task(row['id'], 'succeeded', result_path=report_path)
+        retry_state_write(finish_task, row['id'], 'succeeded', result_path=report_path)
     finally:
         elapsed = time.perf_counter() - started
         print(f'task_id={row['id']} elapsed={elapsed:.3f}s')

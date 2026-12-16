@@ -1,7 +1,8 @@
 import app as app_module
 import subprocess
 import pytest
-
+import sqlite3
+import threading
 
 def test_worker_once_processes_one_task(client):
     conn = app_module.connect_db()
@@ -237,3 +238,38 @@ def test_lifespan_starts_and_stops_worker(client):
         assert app_module.WORKER_THREAD.is_alive()
 
     assert not app_module.WORKER_THREAD.is_alive()
+
+
+def test_worker_retries_state_write(client, monkeypatch):
+
+    monkeypatch.setattr(app_module, 'WORKER_STOP', threading.Event())
+
+    original = app_module.finish_task
+    writes = 0
+
+    def locker_once(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+
+        # 第一次写入时模拟数据库被锁定
+        if writes == 1:
+            exc = sqlite3.OperationalError('database is locked')
+            exc.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise exc
+        
+        # 第二次正常写入
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, 'finish_task', locker_once)
+
+    response = client.post(
+        '/tasks',
+        files={'file': ('a.edf', b'a')}
+    )
+    
+    task_id = response.json()['task_id']
+    task = client.get(f'/tasks/{task_id}').json()
+
+    assert writes == 2
+    assert task['status'] == 'succeeded'
+    assert task['attempts'] == 1

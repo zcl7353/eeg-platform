@@ -105,3 +105,45 @@ def test_public_edf_processing(real_client):
     assert report.status_code == 200
     assert "S001R01.edf" in report.text
     assert "160.0" in report.text
+
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('value', [np.nan, np.inf, -np.inf])
+def test_reject_nonfinite_eeg(real_client, tmp_path, value):
+
+    # 构造三个 EEG 通道
+    info = mne.create_info(
+        ['Fz', 'Cz', 'Pz'],
+        100.0,
+        'eeg'
+    )
+
+    data = np.zeros((3, 400))
+
+    # 在第一个通道注入异常值
+    data[0, 20] = value
+
+    raw = mne.io.RawArray(data, info, verbose='ERROR')
+
+    path = tmp_path / 'invalid_raw.fif'
+    raw.save(path, verbose='ERROR')
+
+    # 上传文件
+    response = real_client.post(
+        '/tasks',
+        files={'file': (path.name, path.read_bytes())}
+    )
+
+    assert response.status_code == 201
+
+    # 查询任务状态
+    task_id = response.json()['task_id']
+    task = real_client.get(f'/tasks/{task_id}').json()
+
+    assert task['status'] == 'failed'
+    assert 'EEG data contains NaN or Inf' in task['error']
+    assert task['result_path'] is None
+
+    # 不应该生成无效的 CSV
+    assert not list(app_module.REPORTS_DIR.rglob('*.csv'))

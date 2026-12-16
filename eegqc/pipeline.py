@@ -15,18 +15,43 @@ from .config import Config
 from .loader import SUPPORTED_SUFFIXES, load_raw
 from .qc import channel_metrics
 
+import numpy as np
+import mne
+
+
 
 def preprocess(raw: mne.io.BaseRaw, cfg: Config) -> mne.io.BaseRaw:
     """按配置做重参考、滤波、降采样。
-
-    MNE 的这些函数默认返回新对象，但内部可能原地修改，所以统一用返回值。
     """
     if cfg.preprocess.reference == "average":
-        raw.set_eeg_reference("average", verbose="ERROR")
-    else:
-        raw.set_eeg_reference([cfg.preprocess.reference], verbose="ERROR")
 
-    raw.filter(cfg.preprocess.l_freq, cfg.preprocess.h_freq, verbose="ERROR")
+        # 获取可以参与平均参考的 EEG 通道
+        eeg_picks = mne.pick_types(
+            raw.info,
+            meg=False,
+            eeg=True,
+            exclude='bads'
+        )
+        # 为什么不直接使用 len(raw.ch_names)？
+        # 因为文件中可能包含其他类型的通道, 如标记刺激的通道。
+        if len(eeg_picks) < 2:
+            raise ValueError(
+                'Average reference requires at least 2 usable EEG channels'
+            )
+
+        raw.set_eeg_reference("average", verbose="ERROR")
+
+    else:
+        raw.set_eeg_reference(
+            [cfg.preprocess.reference],
+            verbose="ERROR"
+        )
+
+    raw.filter(
+        cfg.preprocess.l_freq,
+        cfg.preprocess.h_freq,
+        verbose="ERROR"
+    )
 
     if cfg.preprocess.resample:
         raw.resample(cfg.preprocess.resample, verbose="ERROR")
@@ -41,6 +66,11 @@ def process_one(path: str, cfg: Config, out_dir: str) -> dict[str, Any]:
 
     # 在平均参考和滤波之前，先算采集阶段的指标。
     raw_uv = raw.get_data() * 1e6
+
+    # 平均参考和滤波之前检查数据有效性
+    if not np.isfinite(raw_uv).all():
+        raise ValueError('EEG data contains NaN or Inf')
+
     raw_std = raw_uv.std(axis=1)
     raw_flat = raw_std < cfg.qc.flat_std_uv
 
